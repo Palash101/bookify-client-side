@@ -101,7 +101,7 @@ class Settings(BaseSettings):
     SMTP_USER: str = Field(default="harendra@craftandcode.in", env="SMTP_USER")
     SMTP_PASSWORD: str = Field(default="Harendra@123", env="SMTP_PASSWORD")
     SMTP_FROM_EMAIL: str = Field(default="harendra@craftandcode.in", env="SMTP_FROM_EMAIL")
-    SMTP_FROM_NAME: str = Field(default="Bookify", env="SMTP_FROM_NAME")
+    SMTP_FROM_NAME: str = Field(default="Fitnez Studios", env="SMTP_FROM_NAME")
     SMTP_USE_TLS: bool = Field(default=True, env="SMTP_USE_TLS")
     
     # After Stripe (etc.) hits /payment/success on this server, user is redirected here.

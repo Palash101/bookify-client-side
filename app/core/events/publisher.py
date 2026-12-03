@@ -14,6 +14,7 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from app.core.events.envelope import EventEnvelope
+from app.core.gym_name import gym_name
 from app.core.logging import get_logger
 from app.core.settings import settings
 from app.core.observability import current_request_id, trace_carrier
@@ -108,7 +109,15 @@ async def publish_event(
     ordering_key: Optional[str] = None,
     event_id: Optional[str] = None,
 ) -> str:
-    """Build an envelope and publish it via the configured publisher."""
+    """Build an envelope and publish it via the configured publisher.
+
+    Member-facing (``client.*``) events get the gym's name as ``data.gym_name``: the
+    activities worker sends their emails from it.
+    """
+    if event_type.startswith("client.") and isinstance(data, dict) and not data.get("gym_name"):
+        name = await asyncio.to_thread(gym_name, str(tenant_id))
+        if name:
+            data = {**data, "gym_name": name}
     envelope = EventEnvelope(
         event_type=event_type,
         tenant_id=tenant_id,
