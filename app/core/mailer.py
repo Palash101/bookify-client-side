@@ -119,7 +119,7 @@ class EmailService:
             purpose: Purpose of OTP ('login' or 'register')
         """
         purpose_text = "login" if purpose == "login" else "registration"
-        subject = f"Your {purpose_text.title()} OTP - Bookify"
+        subject = f"Your {purpose_text.title()} OTP - Fitnez Studios"
         html_body = f"""
         <html>
             <body style="font-family: Arial, sans-serif; padding: 20px;">
@@ -132,7 +132,7 @@ class EmailService:
                     </div>
                     <p style="color: #666666; font-size: 14px;">This OTP will expire in 10 minutes.</p>
                     <p style="color: #999999; font-size: 12px; margin-top: 30px;">If you didn't request this OTP, please ignore this email.</p>
-                    <p style="color: #999999; font-size: 12px;">Best regards,<br>Bookify Team</p>
+                    <p style="color: #999999; font-size: 12px;">Best regards,<br>Fitnez Studios Team</p>
                 </div>
             </body>
         </html>

@@ -223,6 +223,8 @@ class AuthService:
             "full_name": full_name,
             "otp": otp_code,
             "expiry_minutes": f"{OTP_EXPIRY_MINUTES}Min",
+            # login / register / password_reset: picks the email's subject and wording.
+            "purpose": purpose,
         }
         # No recipient/name here: the email + OTP live only in the event payload.
         # The OTP is echoed only when the dev-only EXPOSE_OTP_IN_RESPONSE flag is on.
