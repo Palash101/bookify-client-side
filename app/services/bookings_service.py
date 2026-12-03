@@ -37,6 +37,7 @@ from app.core.security import (
 )
 from app.schemas.booking import PaymentMode
 from app.schemas.gym_config_value import GymConfigValue
+from app.services import onboarding_service
 from app.services.no_show_block import booking_blocked_until
 from app.services.trainer_assignment_service import booking_refusal
 from app.services.fitness_programs_service.fitness_programs_service import FitnessProgramsService
@@ -1464,6 +1465,14 @@ class BookingsService:
             _finalize_booking_validation(outcome, pm)
             return outcome
         outcome.set_check("assigned_trainer", True)
+
+        # The gym's waiver, when it must be signed before booking (client_onboarding).
+        waiver_block = onboarding_service.ensure_waiver_signed(db, tenant_id, user, config, "booking")
+        if waiver_block:
+            outcome.set_check("waiver_signed", False, message=waiver_block)
+            _finalize_booking_validation(outcome, pm)
+            return outcome
+        outcome.set_check("waiver_signed", True)
 
         # No-show penalty "booking_block" (see services/no_show_block.py).
         blocked_until = booking_blocked_until(db, tenant_id, user.id, config.attendance_check_in, now.date())

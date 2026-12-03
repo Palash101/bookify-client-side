@@ -50,6 +50,7 @@ from app.services.user_package_service import ensure_user_package_for_completed_
 from app.services.packages_service.packages_service import PackagesService
 from app.services.locations_service.locations_service import LocationsService
 from app.services.gym_config_service import GymConfigService
+from app.services import onboarding_service
 from app.services.package_notification_service import PackageNotificationService
 from app.services.payment_notification_service import PaymentNotificationService
 from app.services.wallet_locks import lock_member, lock_payment_rows
@@ -217,16 +218,29 @@ async def initiate_package_purchase(
         db, tenant_id, body.location_id
     )
 
+    # Gym onboarding (gym_config.client_onboarding): a waiver the gym requires before
+    # buying, and the joining fee charged with the first package.
+    gym_cfg = GymConfigService.get_gym_config(db, tenant_id)
+    waiver_block = onboarding_service.ensure_waiver_signed(db, tenant_id, current_user, gym_cfg, "purchase")
+    if waiver_block:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=waiver_block)
+    joining_fee = onboarding_service.joining_fee_due(db, tenant_id, current_user.id, gym_cfg)
+    fee_value = float(joining_fee["amount"]) if joining_fee else 0.0
+
     # --------------------------
     # WALLET payment method
     # --------------------------
     if body.payment_method == "wallet":
         current_user = lock_member(db, current_user.id)  # committed balance, held until commit
         balance_before = float(current_user.wallet or 0)
-        if balance_before < amount_value:
+        if balance_before < amount_value + fee_value:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Insufficient wallet balance. Required: {amount_value} {currency_code}, available: {balance_before}",
+                detail=(
+                    f"Insufficient wallet balance. Required: {amount_value + fee_value} {currency_code}"
+                    + (f" (incl. {joining_fee['label'].lower()})" if joining_fee else "")
+                    + f", available: {balance_before}"
+                ),
             )
 
         balance_after = balance_before - amount_value
@@ -295,6 +309,8 @@ async def initiate_package_purchase(
             created_by_id=current_user.id,
             snapshot=package_snapshot,
         )
+        if joining_fee:
+            onboarding_service.record_wallet_fee(db, tenant_id=tenant_id, user=current_user, due=joining_fee)
         db.commit()
         db.refresh(order)
 
@@ -314,7 +330,8 @@ async def initiate_package_purchase(
             "order_id": str(order.id),
             "gateway": "wallet",
             "status": "succeeded",
-            "amount": amount_value,
+            "amount": amount_value + fee_value,
+            "joining_fee": fee_value or None,
             "currency": currency_code,
         }
 
@@ -346,7 +363,7 @@ async def initiate_package_purchase(
         gateway_txn_id=None,
         source="package",
         status=SalesTransactionStatus.pending,
-        amount=amount_value,
+        amount=amount_value + fee_value,
         currency=currency_code,
         user_id=current_user.id,
         created_by_type=current_user.user_type or "member",
@@ -361,6 +378,8 @@ async def initiate_package_purchase(
             "session_count": pricing.session_count,
             "is_unlimited": bool(pricing.is_unlimited),
             "checkout_platform": checkout_platform,
+            # Paid with this package; split into its own sale on success (onboarding_service).
+            **({"joining_fee": fee_value, "currency": currency_code} if joining_fee else {}),
             **discount_meta,
             **checkout_origin_metadata(request),
         },
@@ -370,13 +389,16 @@ async def initiate_package_purchase(
 
     # Initiate payment with gateway
     payment_request = PaymentRequest(
-        amount=amount_value,
+        amount=amount_value + fee_value,
         currency=currency_code,
         order_id=str(client_order_id),
         customer_email=current_user.email or "",
         customer_name=f"{current_user.first_name or ''} {current_user.last_name or ''}".strip()
         or "Customer",
-        description=package.name if package and package.name else f"Package purchase {body.package_id}",
+        description=(
+            (package.name if package and package.name else f"Package purchase {body.package_id}")
+            + (f" + {joining_fee['label']}" if joining_fee else "")
+        ),
         metadata={
             "package_id": str(body.package_id),
             "package_pricing_id": str(pricing.id),

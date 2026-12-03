@@ -160,6 +160,34 @@ class NotificationSettingsConfig(BaseModel):
     birthday_notification: bool = True
 
 
+class JoiningFeeConfig(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = False
+    amount: float = 0
+    label: str = "Joining fee"
+    # Stamped by the main backend when the fee is turned on (ISO time): clients with a
+    # package from before don't owe it.
+    applies_from: Optional[str] = None
+
+
+class WaiverConfig(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    enabled: bool = False
+    # booking | purchase | both: what a client can't do until they sign
+    required_before: str = "booking"
+
+
+class ClientOnboardingConfig(BaseModel):
+    """Optional per gym (gym_config.client_onboarding); off by default."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    joining_fee: JoiningFeeConfig = Field(default_factory=JoiningFeeConfig)
+    waiver: WaiverConfig = Field(default_factory=WaiverConfig)
+
+
 class GymConfigValue(BaseModel):
     """
     Parsed gym_config JSON from public.settings.value.
@@ -182,6 +210,7 @@ class GymConfigValue(BaseModel):
     notification_settings: NotificationSettingsConfig = Field(
         default_factory=NotificationSettingsConfig
     )
+    client_onboarding: ClientOnboardingConfig = Field(default_factory=ClientOnboardingConfig)
 
     def resolved_currency(self, default: str = "QAR") -> str:
         raw = (self.organization_config.currency or "").strip()

@@ -22,6 +22,8 @@ from app.schemas.user import (
 from app.models.user import User as UserModel
 from app.dependencies import get_current_tenant_id, get_current_active_user
 from app.services.auth_service.auth_service import AuthService
+from app.services import onboarding_service
+from app.services.gym_config_service import GymConfigService
 from app.core.settings import settings
 import logging
 
@@ -157,7 +159,7 @@ def verify_otp_endpoint(
         "access_token": access_token,
         "refresh_token": refresh_token,
         "token_type": "bearer",
-        "user": UserMeResponse.model_validate(user),
+        "user": _profile(db, user),
     }
 
 
@@ -307,18 +309,31 @@ def refresh_token(
     }
 
 
+def _profile(db: Session, user: UserModel) -> UserMeResponse:
+    """The member's profile plus what the gym still needs from them (waiver, joining fee)."""
+    profile = UserMeResponse.model_validate(user)
+    try:
+        tenant_id = str(user.tenant_id)
+        cfg = GymConfigService.get_gym_config(db, tenant_id)
+        profile.onboarding = onboarding_service.client_onboarding(db, tenant_id, user.id, cfg)
+    except Exception:  # the profile must load even if onboarding can't be read
+        log.warning("onboarding status unavailable for user %s", user.id, exc_info=True)
+    return profile
+
+
 @router.get("/me", response_model=ProfileResponse)
 def get_me(
     current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db),
 ):
     """
-    Get current authenticated user (me).
-    Requires authentication.
+    Get current authenticated user (me), with ``onboarding``: whether the gym needs a
+    waiver signature or the joining fee from them. Requires authentication.
     """
     return {
         "success": True,
         "message": "Profile fetched successfully",
-        "data": current_user
+        "data": _profile(db, current_user),
     }
 
 

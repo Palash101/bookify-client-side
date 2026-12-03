@@ -15,6 +15,8 @@ from app.services.packages_service.packages_service import PackagesService
 from app.models.user import User
 import uuid
 
+from app.services.gym_config_service import GymConfigService
+from app.services import onboarding_service
 router = APIRouter()
 
 
@@ -73,7 +75,18 @@ def get_all_packages(
         ],
         "count": len(page_items),
         "pagination": build_pagination(page, limit, total),
+        "joining_fee_due": _joining_fee_due(db, tenant_id, current_user),
     }
+
+
+def _joining_fee_due(db: Session, tenant_id: str, user: Optional[User]):
+    """The joining fee the next purchase will add, for a signed-in member who owes it."""
+    if user is None:
+        return None
+    due = onboarding_service.joining_fee_due(db, tenant_id, user.id, GymConfigService.get_gym_config(db, tenant_id))
+    if due is None:
+        return None
+    return {"amount": float(due["amount"]), "currency": due["currency"], "label": due["label"]}
 
 
 @router.get("/active", response_model=ActivePackagesListResponse)

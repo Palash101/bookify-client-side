@@ -138,6 +138,11 @@ def ensure_user_package_for_completed_package_sale(
     )
     db.add(row)
     db.flush()
+    # A card payment that included the gym's joining fee: split it into its own sale.
+    if (sale.type or "") != "wallet" and snap.get("joining_fee"):
+        from app.services.onboarding_service import record_gateway_fee
+
+        record_gateway_fee(db, sale, snap)
 
     record_package_purchase_credit(
         db,
