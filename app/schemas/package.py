@@ -62,12 +62,22 @@ class PackageResponse(BaseModel):
         from_attributes = True
 
 
+class JoiningFeeDue(BaseModel):
+    """Added to the signed-in member's next package purchase (gym joining fee)."""
+
+    amount: float
+    currency: str
+    label: str
+
+
 class AllPackagesListResponse(BaseModel):
     success: bool = True
     message: str = "Packages fetched successfully"
     data: List[PackageResponse]
     count: int
     pagination: Optional[PaginationMeta] = None
+    # Set for a signed-in member who still owes the gym's joining fee; null otherwise.
+    joining_fee_due: Optional[JoiningFeeDue] = None
 
 
 class PackageDetailResponse(BaseModel):

@@ -37,6 +37,7 @@ from app.core.security import (
 )
 from app.schemas.booking import PaymentMode
 from app.schemas.gym_config_value import GymConfigValue
+from app.services import onboarding_service
 from app.services.no_show_block import booking_blocked_until
 from app.services.trainer_assignment_service import booking_refusal
 from app.services.fitness_programs_service.fitness_programs_service import FitnessProgramsService
@@ -712,6 +713,20 @@ _PAID_BOOKING_TYPES = frozenset(
         "pay_per_session",
     }
 )
+
+
+def _class_program_is_private(db: Session, tenant_id: str, gym_class: GymClass) -> bool:
+    try:
+        program_id = int(getattr(gym_class, "training_programme_id", None) or 0)
+    except (TypeError, ValueError):
+        return False
+    if program_id <= 0:
+        return False
+    return bool(
+        db.query(FitnessProgram.is_private)
+        .filter(FitnessProgram.id == program_id, FitnessProgram.tenant_id == tenant_id)
+        .scalar()
+    )
 
 
 def _class_is_package_only(booking_type: Optional[str]) -> bool:
@@ -1443,6 +1458,17 @@ class BookingsService:
                 return outcome
         outcome.set_check("class_active", True)
 
+        # Private one-to-one programs are booked by the gym's staff, not in the app.
+        if _class_program_is_private(db, tenant_id, gym_class):
+            outcome.set_check(
+                "public_program",
+                False,
+                message="This session is booked by the gym's staff. Please contact the front desk.",
+            )
+            _finalize_booking_validation(outcome, pm)
+            return outcome
+        outcome.set_check("public_program", True)
+
         cg = _normalize_class_gender_for_booking(getattr(gym_class, "gender", None))
         ug = _normalize_user_gender_for_booking(getattr(user, "gender", None))
         gender_ok, gender_msg = _gender_eligibility_message(cg, ug)
@@ -1464,6 +1490,14 @@ class BookingsService:
             _finalize_booking_validation(outcome, pm)
             return outcome
         outcome.set_check("assigned_trainer", True)
+
+        # The gym's waiver, when it must be signed before booking (client_onboarding).
+        waiver_block = onboarding_service.ensure_waiver_signed(db, tenant_id, user, config, "booking")
+        if waiver_block:
+            outcome.set_check("waiver_signed", False, message=waiver_block)
+            _finalize_booking_validation(outcome, pm)
+            return outcome
+        outcome.set_check("waiver_signed", True)
 
         # No-show penalty "booking_block" (see services/no_show_block.py).
         blocked_until = booking_blocked_until(db, tenant_id, user.id, config.attendance_check_in, now.date())

@@ -102,6 +102,10 @@ class UserMeResponse(BaseModel):
     designation: Optional[str] = None
     skills: Optional[Any] = None
     wallet: Optional[float] = 0
+    # What the gym still needs from this member, per its settings (client_onboarding):
+    # {"waiver": {required, signed, signed_at, version, ...},
+    #  "joining_fee": {required, status: paid|waived|due|exempt|off, amount, currency, label}}
+    onboarding: Optional[dict[str, Any]] = None
 
     class Config:
         from_attributes = True
