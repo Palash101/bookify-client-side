@@ -106,9 +106,18 @@ class UserMeResponse(BaseModel):
     # {"waiver": {required, signed, signed_at, version, ...},
     #  "joining_fee": {required, status: paid|waived|due|exempt|off, amount, currency, label}}
     onboarding: Optional[dict[str, Any]] = None
+    # Who signed in: client / member (gym customers), trainer, staff or admin. Apps pick
+    # the screens from it (e.g. the trainer app for "trainer").
+    user_type: str = "member"
 
     class Config:
         from_attributes = True
+
+    @field_validator("user_type", mode="before")
+    @classmethod
+    def coerce_user_type(cls, value: Any) -> str:
+        raw = getattr(value, "value", value)
+        return str(raw or "member").strip().lower() or "member"
 
     @field_validator("gender", mode="before")
     @classmethod
