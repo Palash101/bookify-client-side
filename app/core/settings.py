@@ -189,6 +189,12 @@ class Settings(BaseSettings):
     # cache atomically when a cached payload shape changes.
     REDIS_KEY_PREFIX: str = os.getenv("REDIS_KEY_PREFIX", "")
 
+    # Public base for stored media paths (website logos), e.g. in emails. Same bucket the
+    # member website loads them from (users_web_app NEXT_PUBLIC_IMAGE_URL).
+    MEDIA_PUBLIC_BASE_URL: str = os.getenv(
+        "MEDIA_PUBLIC_BASE_URL", "https://storage.googleapis.com/fintezstudios_internal"
+    )
+
     # Off unless set: on, error responses carry exception text and debug context.
     DEBUG: bool = os.getenv("DEBUG", "False").lower() == "true"
 
