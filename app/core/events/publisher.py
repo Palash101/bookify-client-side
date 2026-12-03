@@ -14,7 +14,8 @@ from functools import lru_cache
 from typing import Any, Optional
 
 from app.core.events.envelope import EventEnvelope
-from app.core.gym_name import gym_name
+from app.core.events.event_types import CLIENT_LOGIN_OTP
+from app.core.business_details import business_details, gym_name
 from app.core.logging import get_logger
 from app.core.settings import settings
 from app.core.observability import current_request_id, trace_carrier
@@ -112,12 +113,20 @@ async def publish_event(
     """Build an envelope and publish it via the configured publisher.
 
     Member-facing (``client.*``) events get the gym's name as ``data.gym_name``: the
-    activities worker sends their emails from it.
+    activities worker sends their emails from it. Code emails (``client.login_otp``) also
+    get ``data.business``: the gym's logo, support contact and social links. All of it
+    comes from Redis (see ``app.core.business_details``).
     """
-    if event_type.startswith("client.") and isinstance(data, dict) and not data.get("gym_name"):
-        name = await asyncio.to_thread(gym_name, str(tenant_id))
-        if name:
-            data = {**data, "gym_name": name}
+    if event_type.startswith("client.") and isinstance(data, dict):
+        if event_type == CLIENT_LOGIN_OTP and "business" not in data:
+            details = await asyncio.to_thread(business_details, str(tenant_id))
+            data = {**data, "business": {k: v for k, v in details.items() if k != "name"}}
+            if details.get("name") and not data.get("gym_name"):
+                data["gym_name"] = details["name"]
+        elif not data.get("gym_name"):
+            name = await asyncio.to_thread(gym_name, str(tenant_id))
+            if name:
+                data = {**data, "gym_name": name}
     envelope = EventEnvelope(
         event_type=event_type,
         tenant_id=tenant_id,
