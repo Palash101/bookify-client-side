@@ -174,6 +174,8 @@ class ClassesService:
                 GymClass.tenant_id == tenant_id,
                 GymClass.class_date >= start_date,
                 GymClass.class_date <= end_date,
+                # Private one-to-one programs are booked by staff, not listed here.
+                fp.is_private.isnot(True),
             )
         )
 

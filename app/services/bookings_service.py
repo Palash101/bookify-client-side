@@ -715,6 +715,20 @@ _PAID_BOOKING_TYPES = frozenset(
 )
 
 
+def _class_program_is_private(db: Session, tenant_id: str, gym_class: GymClass) -> bool:
+    try:
+        program_id = int(getattr(gym_class, "training_programme_id", None) or 0)
+    except (TypeError, ValueError):
+        return False
+    if program_id <= 0:
+        return False
+    return bool(
+        db.query(FitnessProgram.is_private)
+        .filter(FitnessProgram.id == program_id, FitnessProgram.tenant_id == tenant_id)
+        .scalar()
+    )
+
+
 def _class_is_package_only(booking_type: Optional[str]) -> bool:
     t = _normalize_booking_type(booking_type)
     return t in _PACKAGE_ONLY_BOOKING_TYPES
@@ -1443,6 +1457,17 @@ class BookingsService:
                 _finalize_booking_validation(outcome, pm)
                 return outcome
         outcome.set_check("class_active", True)
+
+        # Private one-to-one programs are booked by the gym's staff, not in the app.
+        if _class_program_is_private(db, tenant_id, gym_class):
+            outcome.set_check(
+                "public_program",
+                False,
+                message="This session is booked by the gym's staff. Please contact the front desk.",
+            )
+            _finalize_booking_validation(outcome, pm)
+            return outcome
+        outcome.set_check("public_program", True)
 
         cg = _normalize_class_gender_for_booking(getattr(gym_class, "gender", None))
         ug = _normalize_user_gender_for_booking(getattr(user, "gender", None))

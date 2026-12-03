@@ -69,6 +69,7 @@ class FitnessProgramsService:
             query = db.query(FitnessProgram).filter(
                 FitnessProgram.tenant_id == tenant_id,
                 FitnessProgram.is_active.is_(True),
+                FitnessProgram.is_private.isnot(True),  # staff-booked one-to-one
             )
             if location_id:
                 query = query.filter(FitnessProgram.location_id == location_id)
@@ -110,7 +111,10 @@ class FitnessProgramsService:
             offset = (page - 1) * limit
             return rows[offset : offset + limit], len(rows)
 
-        query = db.query(FitnessProgram).filter(FitnessProgram.tenant_id == tenant_id)
+        query = db.query(FitnessProgram).filter(
+            FitnessProgram.tenant_id == tenant_id,
+            FitnessProgram.is_private.isnot(True),  # staff-booked one-to-one
+        )
 
         if only_active:
             query = query.filter(FitnessProgram.is_active.is_(True))

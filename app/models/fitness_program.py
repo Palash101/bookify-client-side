@@ -52,6 +52,8 @@ class FitnessProgram(Base):
 
     training_mode = Column(String(20), nullable=True)  # e.g. group / personal
     gender_restriction = Column(String(10), nullable=True)  # e.g. male / female / mixed
+    # One-to-one only: hidden in the member app and not bookable here; staff book clients in.
+    is_private = Column(Boolean, nullable=False, default=False, server_default="false")
 
     display_position = Column(Integer, nullable=True)
 
