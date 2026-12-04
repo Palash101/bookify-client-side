@@ -109,6 +109,9 @@ class UserMeResponse(BaseModel):
     # Who signed in: client / member (gym customers), trainer, staff or admin. Apps pick
     # the screens from it (e.g. the trainer app for "trainer").
     user_type: str = "member"
+    # The gym's client type for this member, e.g. {"id": "...", "name": "Private"}; null
+    # when none is set or the gym has client types switched off. Apps show programs by it.
+    gym_user_type: Optional[dict[str, str]] = None
 
     class Config:
         from_attributes = True

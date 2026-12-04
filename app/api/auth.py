@@ -22,7 +22,7 @@ from app.schemas.user import (
 from app.models.user import User as UserModel
 from app.dependencies import get_current_tenant_id, get_current_active_user
 from app.services.auth_service.auth_service import AuthService
-from app.services import onboarding_service
+from app.services import gym_user_type_service, onboarding_service
 from app.services.gym_config_service import GymConfigService
 from app.core.settings import settings
 import logging
@@ -316,6 +316,7 @@ def _profile(db: Session, user: UserModel) -> UserMeResponse:
         tenant_id = str(user.tenant_id)
         cfg = GymConfigService.get_gym_config(db, tenant_id)
         profile.onboarding = onboarding_service.client_onboarding(db, tenant_id, user.id, cfg)
+        profile.gym_user_type = gym_user_type_service.gym_user_type(db, tenant_id, user.id, cfg)
     except Exception:  # the profile must load even if onboarding can't be read
         log.warning("onboarding status unavailable for user %s", user.id, exc_info=True)
     return profile
@@ -348,10 +349,11 @@ def update_me(
     Requires authentication.
     """
     updated_user = AuthService.update_profile(db, current_user, profile_data)
+    # Same shape as GET /me, so apps can replace their copy with it.
     return {
         "success": True,
         "message": "Profile updated successfully",
-        "data": updated_user
+        "data": _profile(db, updated_user),
     }
 
 
