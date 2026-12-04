@@ -281,3 +281,12 @@ def factory(session_factory):
 @pytest.fixture()
 def now() -> Callable[[], datetime]:
     return _now
+
+
+@pytest.fixture(autouse=True)
+def _no_auth_rate_limit(monkeypatch):
+    """Auth rate limits are off in tests (counters would carry over between runs);
+    tests/test_otp_security.py switches them back on."""
+    from app.core.settings import settings
+
+    monkeypatch.setattr(settings, "AUTH_RATE_LIMIT_ENABLED", False)

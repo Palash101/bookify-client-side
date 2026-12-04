@@ -25,6 +25,7 @@ from app.services.auth_service.auth_service import AuthService
 from app.services import onboarding_service
 from app.services.gym_config_service import GymConfigService
 from app.core.settings import settings
+from app.core.rate_limit import limit_auth
 import logging
 
 router = APIRouter()
@@ -49,6 +50,7 @@ def _otp_response(message: str, token: str, email: str, otp_code: str) -> dict:
 @router.post("/login", response_model=OTPResponse, response_model_exclude_none=True)
 async def login(
     user_credentials: OTPRequest,
+    request: Request,
     tenant_id: str = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
@@ -56,6 +58,7 @@ async def login(
     User login endpoint - sends OTP to email.
     Tenant is resolved from X-Tenant-Key header.
     """
+    await run_in_threadpool(limit_auth, request, user_credentials.email)
     # DB lookup + bcrypt check: slow on purpose, so off the event loop.
     user = await run_in_threadpool(
         AuthService.authenticate_user, db, user_credentials.email, user_credentials.password, tenant_id
@@ -80,6 +83,7 @@ async def login(
 @router.post("/register", response_model=OTPResponse, response_model_exclude_none=True)
 async def register(
     user_data: UserCreate,
+    request: Request,
     tenant_id: str = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
@@ -87,6 +91,7 @@ async def register(
     User registration endpoint - validates data, sends OTP, but does NOT save user.
     User will be created only after OTP verification.
     """
+    await run_in_threadpool(limit_auth, request, user_data.email)
     AuthService.validate_registration_data(user_data)
     await run_in_threadpool(AuthService.check_user_exists, db, user_data.email, tenant_id)
 
@@ -124,6 +129,7 @@ def verify_otp_endpoint(
     Token is sent in Authorization header as "Bearer <token>".
     Works for both login and register OTPs.
     """
+    limit_auth(request)
     authorization = request.headers.get("Authorization")
     email, otp_tenant_id = AuthService.extract_verification_context(authorization)
     purpose, cached_user_data = AuthService.verify_otp(
@@ -177,6 +183,8 @@ async def resend_otp(
     includes a fresh verification token for /verify-otp or /reset-password.
     """
     authorization = request.headers.get("Authorization")
+    token_email, _ = AuthService.extract_verification_context(authorization)
+    await run_in_threadpool(limit_auth, request, token_email)
     verification_token, otp_code, email, purpose = await AuthService.resend_otp(
         db, authorization, tenant_id=tenant_id
     )
@@ -203,6 +211,7 @@ async def resend_otp(
 @router.post("/forgot-password", response_model=PasswordResetResponse, response_model_exclude_none=True)
 async def forgot_password(
     reset_data: PasswordResetRequest,
+    request: Request,
     tenant_id: str = Depends(get_current_tenant_id),
     db: Session = Depends(get_db),
 ):
@@ -210,6 +219,7 @@ async def forgot_password(
     Forgot password - email bhejo, OTP email par aayega.
     User must exist and be active. Same as request-password-reset.
     """
+    await run_in_threadpool(limit_auth, request, reset_data.email)
     user = await run_in_threadpool(AuthService.get_user_for_login, db, reset_data.email, tenant_id)
     log.info(
         "password_reset_otp_request email=%s tenant_id=%s",
@@ -242,6 +252,7 @@ def reset_password(
        POST /login -> Bearer verification token (or access token after verify-otp)
        + body: old_password, new_password, confirm_password (no otp)
     """
+    limit_auth(request)
     authorization = request.headers.get("Authorization")
 
     if reset_data.old_password:

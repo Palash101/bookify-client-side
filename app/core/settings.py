@@ -204,6 +204,23 @@ class Settings(BaseSettings):
     # Read from the EXPOSE_OTP_IN_RESPONSE env var; defaults to False.
     EXPOSE_OTP_IN_RESPONSE: bool = False
 
+    # Wrong guesses allowed per emailed code; then the code is deleted and the
+    # member asks for a new one.
+    OTP_MAX_ATTEMPTS: int = int(os.getenv("OTP_MAX_ATTEMPTS", "5"))
+
+    # Rate limits on the public auth endpoints (Redis counters; per process
+    # memory when Redis is off). Windows are in seconds.
+    AUTH_RATE_LIMIT_ENABLED: bool = os.getenv("AUTH_RATE_LIMIT_ENABLED", "true").lower() in ("true", "1", "yes")
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: int = int(os.getenv("AUTH_RATE_LIMIT_WINDOW_SECONDS", "900"))
+    # Login / register / forgot-password / resend per email address.
+    AUTH_RATE_LIMIT_PER_EMAIL: int = int(os.getenv("AUTH_RATE_LIMIT_PER_EMAIL", "10"))
+    # Every auth call (including verify-otp / reset-password) per client IP.
+    AUTH_RATE_LIMIT_PER_IP: int = int(os.getenv("AUTH_RATE_LIMIT_PER_IP", "60"))
+    # Proxies in front of the app that append to X-Forwarded-For. Cloud Run adds
+    # one entry (the real client IP, last in the list); set 2 behind an external
+    # HTTPS load balancer. 0 = ignore the header and use the socket peer.
+    TRUSTED_PROXY_HOPS: int = int(os.getenv("TRUSTED_PROXY_HOPS", "1"))
+
     @property
     def publisher_is_console(self) -> bool:
         if self.PUBLISHER_CONSOLE:

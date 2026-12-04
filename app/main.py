@@ -126,7 +126,9 @@ async def http_exception_handler(request: Request, exc: HTTPException):
             "success": False,
             "message": exc.detail,
             "detail": exc.detail
-        }
+        },
+        # Keep the exception's headers (Retry-After on 429, WWW-Authenticate on 401).
+        headers=getattr(exc, "headers", None),
     )
 
 # Custom exception handler for validation errors

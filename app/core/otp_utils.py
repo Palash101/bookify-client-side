@@ -1,4 +1,4 @@
-import random
+import secrets
 from datetime import datetime, timedelta
 from typing import Tuple, Optional, Dict
 from app.core.otp_cache import otp_cache
@@ -6,9 +6,10 @@ from app.core.otp_cache import otp_cache
 
 def generate_otp() -> str:
     """
-    Generate a 6-digit OTP.
+    Generate a 6-digit OTP from the OS's secure random source (not `random`,
+    whose output can be predicted from earlier values).
     """
-    return str(random.randint(100000, 999999))
+    return str(100000 + secrets.randbelow(900000))
 
 
 def create_otp(
@@ -19,7 +20,7 @@ def create_otp(
     tenant_id: Optional[str] = None,
 ) -> str:
     """
-    Create and store an OTP in session cache.
+    Create and store an OTP (Redis, or memory when Redis is off).
     
     Args:
         email: User email
