@@ -189,3 +189,13 @@ def test_client_ip_uses_the_proxy_added_entry(monkeypatch):
     assert rate_limit.client_ip(req("")) == "169.254.1.1"
     monkeypatch.setattr(settings, "TRUSTED_PROXY_HOPS", 2)
     assert rate_limit.client_ip(req("6.6.6.6, 203.0.113.9, 35.1.1.1")) == "203.0.113.9"
+
+
+def test_deactivated_account_gets_401(client, factory):
+    """A deleted account's still-valid access token ends the session (apps sign out)."""
+    user = factory.user(password=PASSWORD)
+    r = client.post("/api/v1/client/auth/delete-account", headers=user["auth"], json={"reason": "pytest"})
+    assert r.status_code == 200, r.text
+    r = client.get("/api/v1/client/auth/me", headers=user["auth"])
+    assert r.status_code == 401
+    assert r.headers.get("WWW-Authenticate") == "Bearer"

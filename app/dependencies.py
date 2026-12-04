@@ -116,9 +116,12 @@ def get_current_active_user(
     """
     # Legacy rows may have NULL; treat NULL as active.
     if current_user.is_active is False:
+        # 401, not 400: the session is over (deleted / deactivated account), so apps
+        # try their refresh token, get refused, and sign out.
         raise HTTPException(
-            status_code=400,
+            status_code=401,
             detail="Your account is inactive. Please contact support to reactivate your account.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
     return current_user
 
