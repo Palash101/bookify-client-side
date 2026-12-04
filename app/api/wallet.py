@@ -68,7 +68,11 @@ def add_wallet_balance(
     Initiate a wallet top-up payment through the tenant's configured gateway.
     Wallet balance is credited on gateway callback success.
     """
-    gateway = get_gateway(str(tenant_id), body.payment_gateway)
+    try:
+        gateway = get_gateway(str(tenant_id), body.payment_gateway)
+    except (ValueError, KeyError, ImportError) as exc:
+        # No gateway configured for this gym, unknown gateway type, or SDK missing.
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
     currency_code = gym_config.resolved_currency()
 
