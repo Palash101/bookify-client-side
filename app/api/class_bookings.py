@@ -66,6 +66,25 @@ router = APIRouter()
 _log = logging.getLogger(__name__)
 
 
+def _qr_token(request: Request, token: Optional[str]) -> str:
+    """
+    The ``token`` query (the email's check-in link) or the member's own Bearer login.
+    The QR checks a member in, so the public QR endpoints need one of the two: booking
+    ids alone are not secrets. get_checkin_qr then checks it belongs to the booking.
+    """
+    if token:
+        return token
+    auth = request.headers.get("Authorization") or ""
+    scheme, _, value = auth.partition(" ")
+    if scheme.lower() == "bearer" and value.strip():
+        return value.strip()
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Sign in to see this booking's QR code",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 def _public_booking_qr_url(*, class_id: uuid.UUID, booking_id: uuid.UUID, tenant_id: str, token: str) -> str:
     """Browser page with the booking's QR; ``token`` is the QR's own check-in token."""
     base = f"https://api.{settings.PAYMENT_TENANT_BASE_DOMAIN}".rstrip("/")
@@ -522,7 +541,7 @@ def get_booking_qr(
         tenant_id=tenant_id,
         class_id=class_id,
         booking_id=booking_id,
-        access_token=token,
+        access_token=_qr_token(request, token),
     )
     wants_html = "text/html" in (request.headers.get("accept") or "").lower()
     if wants_html:
@@ -555,6 +574,7 @@ def get_booking_qr(
     response_class=HTMLResponse,
 )
 def view_booking_qr(
+    request: Request,
     class_id: uuid.UUID,
     booking_id: uuid.UUID,
     token: Optional[str] = Query(None),
@@ -567,7 +587,7 @@ def view_booking_qr(
         tenant_id=tenant_id,
         class_id=class_id,
         booking_id=booking_id,
-        access_token=token,
+        access_token=_qr_token(request, token),
     )
     website = TenantWebsiteConfigService.get_active_config(db, tenant_id=tenant_id)
     brand_name = (

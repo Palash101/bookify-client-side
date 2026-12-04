@@ -93,3 +93,20 @@ def test_an_expired_stored_qr_is_replaced(qr_booking, bf, client):
     assert r.status_code == 200, r.text
     fresh = r.json()["data"]["qr_token"]
     assert fresh != expired and bf.booking(qr_booking["booking_id"])["checkin_token"] == fresh
+
+
+def test_qr_needs_a_token(qr_booking, client):
+    """Knowing the class and booking ids is not enough to get someone's check-in QR."""
+    base = f"/api/v1/client/classes/{qr_booking['class_id']}/bookings/{qr_booking['booking_id']}"
+    for path in ("/qr", "/qr/view"):
+        r = client.get(base + path)
+        assert r.status_code == 401, (path, r.text)
+
+
+def test_another_members_login_cannot_get_the_qr(qr_booking, client, factory):
+    other = factory.user()
+    r = client.get(
+        f"/api/v1/client/classes/{qr_booking['class_id']}/bookings/{qr_booking['booking_id']}/qr",
+        headers=other["auth"],
+    )
+    assert r.status_code == 403
