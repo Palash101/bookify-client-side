@@ -3,19 +3,32 @@
 Only when the gym enables it (gym_config.client_onboarding.waiver) and has published a
 version (dashboard: Settings -> Waiver).
 """
+import json
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.orm import Session
 
 from app.core.db.session import get_db
+from app.core.rate_limit import client_ip
 from app.dependencies import get_current_active_user, get_gym_config_for_active_user
 from app.models.user import User
 from app.schemas.gym_config_value import GymConfigValue
 from app.services import onboarding_service
 
 router = APIRouter()
+
+
+# JSON size caps (bytes). A drawn signature is a few hundred points; anything far
+# bigger is not a signature and would only bloat the table.
+MAX_SIGNATURE_BYTES = 200_000
+MAX_ANSWERS_BYTES = 20_000
+MAX_CONTACT_BYTES = 2_000
+
+
+def _json_size(value: Any) -> int:
+    return len(json.dumps(value, default=str, separators=(",", ":")).encode("utf-8"))
 
 
 class SignWaiverRequest(BaseModel):
@@ -25,6 +38,27 @@ class SignWaiverRequest(BaseModel):
     signature_data: Optional[Any] = None
     emergency_contact: Optional[dict[str, Any]] = None
     photo_consent: bool = False
+
+    @field_validator("signature_data")
+    @classmethod
+    def _signature_size(cls, value: Any) -> Any:
+        if value is not None and _json_size(value) > MAX_SIGNATURE_BYTES:
+            raise ValueError("Signature is too large")
+        return value
+
+    @field_validator("answers")
+    @classmethod
+    def _answers_size(cls, value: dict) -> dict:
+        if _json_size(value) > MAX_ANSWERS_BYTES:
+            raise ValueError("Answers are too long")
+        return value
+
+    @field_validator("emergency_contact")
+    @classmethod
+    def _contact_size(cls, value: Optional[dict]) -> Optional[dict]:
+        if value is not None and _json_size(value) > MAX_CONTACT_BYTES:
+            raise ValueError("Emergency contact is too long")
+        return value
 
 
 def _version(v) -> dict:
@@ -70,7 +104,8 @@ def sign_waiver(
         signature_data=body.signature_data,
         emergency_contact=body.emergency_contact,
         photo_consent=body.photo_consent,
-        ip_address=request.client.host if request.client else None,
+        # The member's IP (X-Forwarded-For behind Cloud Run), not the proxy's.
+        ip_address=client_ip(request),
         user_agent=request.headers.get("user-agent"),
     )
     return {
