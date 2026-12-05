@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from app.core.media_urls import strip_media_tokens
 from app.dependencies import get_current_tenant_id, get_db
 from app.schemas.tenant_website_config import TenantWebsiteConfigResponse
 from app.services.tenant_website_config_service import TenantWebsiteConfigService
@@ -40,7 +41,8 @@ def get_website_config(
         "data": row.model_copy(
             update={
                 "currency": gym_config.resolved_currency(),
-                "sections": sections,
+                # Saved sections may hold expired signed media URLs: serve them plain.
+                "sections": strip_media_tokens(sections),
                 "timezone": GymConfigService.get_timezone_name(db, tenant_id),
             }
         ),
