@@ -22,6 +22,7 @@ from app.models.sales import (
 )
 from app.models.user_package import UserPackage
 from app.schemas.package import PackagePricingResponse, PackageResponse
+from app.services import gym_user_type_service
 from app.services.gym_config_service import GymConfigService
 from app.services.sale_expiry import compute_sale_expires_at
 from app.services.user_package_tracking_service import sessions_remaining_for_sale
@@ -299,8 +300,14 @@ class PackagesService:
         tenant_id: str,
         package: Package,
         user_id: Optional[uuid.UUID] = None,
+        types: Optional[dict] = None,
     ) -> PackageResponse:
+        """``types``: package_types() for a whole page; looked up here when not given."""
         today = PackagesService.tenant_today(db, tenant_id)
+        if types is None:
+            types = gym_user_type_service.package_types(
+                db, tenant_id, [package.id], GymConfigService.get_gym_config(db, tenant_id)
+            )
         base = PackageResponse.model_validate(package)
         flags = PackagesService.package_catalog_flags(
             db, tenant_id=tenant_id, user_id=user_id, package=package
@@ -309,7 +316,9 @@ class PackagesService:
             PackagesService.pricing_to_response(pricing, today)
             for pricing in package.pricing_list
         ]
-        return base.model_copy(update={**flags, "pricing_list": pricing_list})
+        return base.model_copy(
+            update={**flags, "pricing_list": pricing_list, "gym_user_type": types.get(str(package.id))}
+        )
 
     @staticmethod
     def build_purchase_discount_metadata(

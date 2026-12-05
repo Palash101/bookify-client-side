@@ -16,7 +16,7 @@ from app.models.user import User
 import uuid
 
 from app.services.gym_config_service import GymConfigService
-from app.services import onboarding_service
+from app.services import gym_user_type_service, onboarding_service
 router = APIRouter()
 
 
@@ -64,12 +64,15 @@ def get_all_packages(
     total = len(visible)
     offset = (page - 1) * limit
     page_items = visible[offset : offset + limit]
+    types = gym_user_type_service.package_types(
+        db, tenant_id, [p.id for p in page_items], GymConfigService.get_gym_config(db, tenant_id)
+    )
     return {
         "success": True,
         "message": "Packages fetched successfully",
         "data": [
             PackagesService.package_to_response(
-                db, tenant_id=tenant_id, package=p, user_id=user_id
+                db, tenant_id=tenant_id, package=p, user_id=user_id, types=types
             )
             for p in page_items
         ],
@@ -112,9 +115,12 @@ def get_active_packages(
         limit=limit,
     )
 
+    types = gym_user_type_service.package_types(
+        db, tenant_id, [e.get("package_id") for e in entries], GymConfigService.get_gym_config(db, tenant_id)
+    )
     data = []
     for e in entries:
-        item = ActivePackageData.model_validate(e)
+        item = ActivePackageData.model_validate({**e, "gym_user_type": types.get(str(e.get("package_id")))})
         if item.status:
             item = item.model_copy(
                 update={"status": normalize_display_status(item.status) or item.status}

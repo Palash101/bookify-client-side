@@ -3,9 +3,11 @@
 Types live in ``gym_user_types`` and ``users.gym_user_type_id`` (admin backend owns both).
 The member app uses the type to choose which programs to show. It is only reported while
 the gym has client types switched on (``gym_config.client_types.enabled``).
+Packages can be for one type too (``packages.gym_user_type_id``, null = everyone).
+Every lookup is matched on the gym (tenant), so another gym's type never shows.
 """
 import logging
-from typing import Any, Optional
+from typing import Any, Dict, Iterable, Optional
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -45,3 +47,29 @@ def gym_user_type(db: Session, tenant_id: str, user_id, cfg: Any) -> Optional[di
         log.warning("gym user type unavailable for user %s", user_id, exc_info=True)
         return None
     return {"id": str(row.id), "name": row.name} if row else None
+
+
+_TYPES_OF_PACKAGES = text(
+    """
+    SELECT p.id AS package_id, t.id, t.name
+    FROM packages p
+    JOIN gym_user_types t ON t.id = p.gym_user_type_id AND t.tenant_id = p.tenant_id
+    WHERE p.tenant_id = :tenant_id AND p.id = ANY(CAST(:package_ids AS uuid[]))
+    """
+)
+
+
+def package_types(db: Session, tenant_id: str, package_ids: Iterable, cfg: Any) -> Dict[str, dict]:
+    """``{package_id (str): {"id", "name"}}`` for the packages limited to a client type.
+    Packages for everyone are left out. Empty while client types are switched off, or on
+    a tenant database without client types yet."""
+    ids = [str(i) for i in package_ids if i is not None]
+    if not ids or not client_types_enabled(cfg):
+        return {}
+    try:
+        with db.begin_nested():
+            rows = db.execute(_TYPES_OF_PACKAGES, {"tenant_id": str(tenant_id), "package_ids": ids}).all()
+    except SQLAlchemyError:
+        log.warning("package user types unavailable for tenant %s", tenant_id, exc_info=True)
+        return {}
+    return {str(r.package_id): {"id": str(r.id), "name": r.name} for r in rows}
