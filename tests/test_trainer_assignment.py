@@ -135,8 +135,16 @@ def test_my_trainers(client, gym, setup):
     s = setup
     gym(booking_settings__trainer_assignment_mode="mixed")
     assign(s, s["member"], s["asha"])
+    s["bf"]._exec(
+        """update users set designation = 'Head coach', skills = '["Strength", " ", null, "Mobility"]'::jsonb """
+        "where id = :id",
+        id=s["asha"]["id"],
+    )
     r = client.get(f"{API}/trainers/mine", headers=s["member"]["auth"])
     assert r.status_code == 200, r.text
     data = r.json()["data"]
     assert data["trainer_assignment_mode"] == "mixed" and data["can_book_online"] is True
     assert [t["name"] for t in data["trainers"]] == ["Asha K"]
+    assert data["trainers"][0]["designation"] == "Head coach"
+    assert data["trainers"][0]["skills"] == ["Strength", "Mobility"]
+    assert "email" not in data["trainers"][0] and "phone" not in data["trainers"][0]

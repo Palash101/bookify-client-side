@@ -120,6 +120,20 @@ def my_trainers(db: Session, tenant_id: str, user: User) -> List[dict]:
         .all()
     )
     return [
-        {"id": str(u.id), "name": f"{u.first_name or ''} {u.last_name or ''}".strip() or None, "avatar": u.avatar}
+        {
+            "id": str(u.id),
+            "name": f"{u.first_name or ''} {u.last_name or ''}".strip() or None,
+            "avatar": u.avatar,
+            # For the app's trainer profile. No contact details: members reach the studio.
+            "designation": u.designation,
+            "skills": _skills(u.skills),
+        }
         for u in rows
     ]
+
+
+def _skills(raw: Any) -> List[str]:
+    """users.skills is JSONB: a list of names, but may be {}, null or hold blanks."""
+    if not isinstance(raw, list):
+        return []
+    return [str(s).strip() for s in raw if s is not None and str(s).strip()]
