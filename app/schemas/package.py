@@ -54,6 +54,8 @@ class PackageResponse(BaseModel):
     feature_type: Optional[str] = None
     booking_restriction: Optional[Any] = None
     is_private: bool = False
+    # Only for clients of this type, e.g. {"id": ..., "name": "Private"}; null = everyone.
+    gym_user_type: Optional[dict[str, str]] = None
     pricing_list: List[PackagePricingResponse] = []
     already_purchased: Optional[bool] = None
     can_purchase: Optional[bool] = None
@@ -95,6 +97,8 @@ class ActivePackageData(BaseModel):
     package_id: UUID
     package_name: Optional[str] = None
     package_description: Optional[str] = None
+    # The package's client type, e.g. {"id": ..., "name": "Private"}; null = everyone.
+    gym_user_type: Optional[dict[str, str]] = None
     feature_type: Optional[str] = None
     booking_restriction: Optional[Any] = None
     validity_days: Optional[int] = None
