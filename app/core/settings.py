@@ -204,6 +204,12 @@ class Settings(BaseSettings):
     # Read from the EXPOSE_OTP_IN_RESPONSE env var; defaults to False.
     EXPOSE_OTP_IN_RESPONSE: bool = False
 
+    # Brute-force guard: wrong OTP guesses allowed per issued code before it is
+    # discarded (the user must request a new one). Caps a single code to this
+    # many tries against the 1,000,000 space. Pair with endpoint/IP rate limits
+    # on OTP issuance (login / resend / forgot-password).
+    OTP_MAX_ATTEMPTS: int = int(os.getenv("OTP_MAX_ATTEMPTS", "5"))
+
     @property
     def publisher_is_console(self) -> bool:
         if self.PUBLISHER_CONSOLE:

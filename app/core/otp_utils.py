@@ -1,4 +1,4 @@
-import random
+import secrets
 from datetime import datetime, timedelta
 from typing import Tuple, Optional, Dict
 from app.core.otp_cache import otp_cache
@@ -6,9 +6,12 @@ from app.core.otp_cache import otp_cache
 
 def generate_otp() -> str:
     """
-    Generate a 6-digit OTP.
+    Generate a cryptographically secure, uniform 6-digit OTP (100000-999999).
+
+    Uses ``secrets`` rather than ``random``: the latter's Mersenne Twister is
+    predictable from observed outputs, which must never gate authentication.
     """
-    return str(random.randint(100000, 999999))
+    return str(100000 + secrets.randbelow(900000))
 
 
 def create_otp(
@@ -17,27 +20,40 @@ def create_otp(
     expiry_minutes: int = 10,
     user_data: Optional[Dict] = None,
     tenant_id: Optional[str] = None,
+    user_id: Optional[str] = None,
 ) -> str:
     """
-    Create and store an OTP in session cache.
-    
+    Create and store an OTP (Redis primary, user_tokens DB fallback).
+
     Args:
         email: User email
-        purpose: Purpose of OTP ('login' or 'register')
+        purpose: Purpose of OTP ('login', 'register' or 'password_reset')
         expiry_minutes: OTP expiry time in minutes (default: 10)
-        user_data: Optional user data to store (for registration)
-    
+        user_data: Optional user data to store (registration only; Redis-only)
+        tenant_id: Gym the OTP is scoped to
+        user_id: Tenant user id, required by the DB fallback for login /
+            password_reset (register never uses the DB, so it may be None)
+
     Returns:
         str: Generated OTP code
+
+    Raises:
+        OTPStoreUnavailable: Redis is down and the request can't use the DB
+            fallback (e.g. a register OTP, which fails closed).
     """
-    # Generate new OTP
     otp_code = generate_otp()
-    
-    # Store in cache (automatically replaces existing OTP for same email+purpose)
+
+    # Replaces any existing OTP for the same email+purpose.
     otp_cache.store_otp(
-        email, purpose, otp_code, expiry_minutes, user_data, tenant_id=tenant_id
+        email,
+        purpose,
+        otp_code,
+        expiry_minutes,
+        user_data,
+        tenant_id=tenant_id,
+        user_id=user_id,
     )
-    
+
     return otp_code
 
 

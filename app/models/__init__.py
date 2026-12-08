@@ -3,7 +3,6 @@
 from app.models.tenant import Tenant
 from app.models.role import Role
 from app.models.user import User
-from app.models.otp import OTP
 from app.models.tenant_api_key import TenantAPIKey
 from app.models.class_schedule import ClassSchedule
 from app.models.gym_class import GymClass
@@ -40,7 +39,6 @@ __all__ = [
     "Tenant",
     "Role",
     "User",
-    "OTP",
     "TenantAPIKey",
     "ClassSchedule",
     "GymClass",
