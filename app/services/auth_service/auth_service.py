@@ -15,6 +15,7 @@ from app.core.security import (
     verify_token,
 )
 from app.core.otp_utils import create_otp, get_otp, verify_otp_any_purpose
+from app.core.otp_cache import OTPStoreUnavailable
 from app.core.events.event_types import CLIENT_LOGIN_OTP
 from app.services.event_publish_service import EventPublishService
 from app.core.logging import get_logger
@@ -189,10 +190,14 @@ class AuthService:
         tenant_id: str,
         full_name: str,
         user_data: Optional[Dict[str, Any]] = None,
+        user_id: Optional[str] = None,
     ) -> Tuple[str, str]:
         """
         Generate OTP, publish a client OTP event via GCP Pub/Sub.
         Returns (verification_token, otp_code).
+
+        ``user_id`` is required by the DB fallback (login / password_reset) when
+        Redis is down; register omits it and fails closed if Redis is down.
         """
         if not email:
             raise HTTPException(
@@ -208,13 +213,21 @@ class AuthService:
             )
 
         tid_str = str(tenant_id)
-        otp_code = create_otp(
-            email,
-            purpose,
-            expiry_minutes=OTP_EXPIRY_MINUTES,
-            user_data=user_data,
-            tenant_id=tid_str,
-        )
+        try:
+            otp_code = create_otp(
+                email,
+                purpose,
+                expiry_minutes=OTP_EXPIRY_MINUTES,
+                user_data=user_data,
+                tenant_id=tid_str,
+                user_id=user_id,
+            )
+        except OTPStoreUnavailable as exc:
+            # Redis down and this purpose can't use the DB fallback (register).
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="OTP service is temporarily unavailable. Please try again shortly.",
+            ) from exc
 
         event_data = {
             "to": email,
@@ -273,6 +286,7 @@ class AuthService:
             purpose="login",
             tenant_id=tenant_id,
             full_name=AuthService._user_full_name(user),
+            user_id=str(user.id),
         )
 
     @staticmethod
@@ -299,6 +313,7 @@ class AuthService:
             purpose="password_reset",
             tenant_id=tenant_id,
             full_name=AuthService._user_full_name(user),
+            user_id=str(user.id),
         )
     
     @staticmethod
