@@ -1,11 +1,19 @@
 """
 In-memory OTP cache for storing OTPs in session instead of database.
+
+Brute-force protection: each stored OTP carries a failed-attempt counter. After
+``settings.OTP_MAX_ATTEMPTS`` wrong guesses the code is discarded, so an attacker
+cannot grind the 6-digit space against a single issued code — they must request a
+new one (which should itself be rate-limited at the endpoint/IP layer). Code
+comparison is constant-time.
 """
-import random
+import secrets
 from datetime import datetime, timedelta
 from typing import Tuple, Optional, Dict
 from threading import Lock
 import time
+
+from app.core.settings import settings
 
 
 class OTPCache:
@@ -44,6 +52,19 @@ class OTPCache:
         if current_time - self._last_cleanup > self._cleanup_interval:
             self._cleanup_expired()
             self._last_cleanup = current_time
+
+    def _codes_match(self, stored: object, supplied: object) -> bool:
+        """Constant-time compare so a wrong code leaks no timing signal."""
+        return secrets.compare_digest(str(stored), str(supplied))
+
+    def _register_failed_attempt(self, key: str, otp_data: dict) -> None:
+        """Count a wrong guess; discard the OTP once it hits the attempt cap.
+
+        Caller must hold ``self._lock``.
+        """
+        otp_data['attempts'] = int(otp_data.get('attempts', 0)) + 1
+        if otp_data['attempts'] >= settings.OTP_MAX_ATTEMPTS:
+            self._cache.pop(key, None)
     
     def store_otp(
         self,
@@ -73,7 +94,9 @@ class OTPCache:
                 'otp_code': otp_code,
                 'purpose': purpose,
                 'expires_at': expires_at,
-                'created_at': datetime.utcnow()
+                'created_at': datetime.utcnow(),
+                # Wrong guesses so far against this code; burned at OTP_MAX_ATTEMPTS.
+                'attempts': 0,
             }
             
             # Store user data if provided (for registration)
@@ -136,11 +159,12 @@ class OTPCache:
             if otp_data['expires_at'] < datetime.utcnow():
                 del self._cache[key]
                 return False
-            
-            # Verify OTP code
-            if otp_data['otp_code'] != otp_code:
+
+            # Verify OTP code (constant-time); count and cap wrong guesses.
+            if not self._codes_match(otp_data['otp_code'], otp_code):
+                self._register_failed_attempt(key, otp_data)
                 return False
-            
+
             # Remove OTP after successful verification
             del self._cache[key]
             return True
@@ -162,35 +186,23 @@ class OTPCache:
         with self._lock:
             self._auto_cleanup()
             
-            # Tenant-scoped keys (current behaviour for new OTPs)
-            if tenant_id:
-                for purpose in ["login", "register", "password_reset"]:
-                    key = self._get_key(email, purpose, tenant_id)
-                    if key not in self._cache:
-                        continue
-                    otp_data = self._cache[key]
-                    if otp_data["expires_at"] < datetime.utcnow():
-                        del self._cache[key]
-                        continue
-                    if otp_data["otp_code"] == otp_code:
-                        user_data = otp_data.get("user_data")
-                        del self._cache[key]
-                        return True, purpose, user_data
-                return False, None, None
-
-            # Legacy: no tenant in token — try old keys only
+            # Tenant-scoped keys (current behaviour for new OTPs), then legacy
+            # keys (no tenant in token). Same matching + attempt-cap logic for both.
+            scoped_tenant = tenant_id if tenant_id else None
             for purpose in ["login", "register", "password_reset"]:
-                key = self._get_key(email, purpose, None)
+                key = self._get_key(email, purpose, scoped_tenant)
                 if key not in self._cache:
                     continue
                 otp_data = self._cache[key]
                 if otp_data["expires_at"] < datetime.utcnow():
                     del self._cache[key]
                     continue
-                if otp_data["otp_code"] == otp_code:
+                if self._codes_match(otp_data["otp_code"], otp_code):
                     user_data = otp_data.get("user_data")
                     del self._cache[key]
                     return True, purpose, user_data
+                # Wrong guess against a live code: count it and burn at the cap.
+                self._register_failed_attempt(key, otp_data)
             return False, None, None
     
     def remove_otp(

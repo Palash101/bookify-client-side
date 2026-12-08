@@ -1,4 +1,4 @@
-import random
+import secrets
 from datetime import datetime, timedelta
 from typing import Tuple, Optional, Dict
 from app.core.otp_cache import otp_cache
@@ -6,9 +6,12 @@ from app.core.otp_cache import otp_cache
 
 def generate_otp() -> str:
     """
-    Generate a 6-digit OTP.
+    Generate a cryptographically secure, uniform 6-digit OTP (100000-999999).
+
+    Uses ``secrets`` rather than ``random``: the latter's Mersenne Twister is
+    predictable from observed outputs, which must never gate authentication.
     """
-    return str(random.randint(100000, 999999))
+    return str(100000 + secrets.randbelow(900000))
 
 
 def create_otp(
