@@ -70,6 +70,27 @@ def verify_token(token: str) -> Optional[dict]:
         return None
 
 
+# Token types that are not user sessions: refresh tokens, email/OTP verification
+# tokens, and QR check-in tokens. They are signed with the same key as access
+# tokens, so they must be rejected on the user-auth path to prevent token-type
+# confusion (e.g. presenting a refresh token as an access bearer).
+_NON_SESSION_TOKEN_TYPES = {"refresh", "verification", "class_checkin"}
+
+
+def verify_access_token(token: str) -> Optional[dict]:
+    """Verify a user-session JWT, rejecting non-session token types.
+
+    Access tokens carry no ``type`` claim, so tokens without one are accepted and
+    this stays backward compatible with already-issued sessions.
+    """
+    payload = verify_token(token)
+    if payload is None:
+        return None
+    if payload.get("type") in _NON_SESSION_TOKEN_TYPES:
+        return None
+    return payload
+
+
 def create_verification_token(
     email: str,
     purpose: str,

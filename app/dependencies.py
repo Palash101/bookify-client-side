@@ -3,7 +3,7 @@ from fastapi import Depends, HTTPException, status, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
 from app.core.db.session import get_db as tenant_get_db
-from app.core.security import verify_token
+from app.core.security import verify_access_token
 from app.models.role import Role
 from app.models.user import User
 from app.models.master_org import Organization
@@ -74,7 +74,7 @@ def get_current_user(
     )
 
     token = credentials.credentials
-    payload = verify_token(token)
+    payload = verify_access_token(token)
     if payload is None:
         raise credentials_exception
 
@@ -137,7 +137,7 @@ def get_optional_current_user(
         return None
 
     token = credentials.credentials
-    payload = verify_token(token)
+    payload = verify_access_token(token)
     if payload is None:
         return None
 
