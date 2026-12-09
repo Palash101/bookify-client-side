@@ -2206,6 +2206,7 @@ class BookingsService:
         class_id: UUID,
         booking_id: UUID,
         access_token: Optional[str] = None,
+        requesting_user: Optional[User] = None,
         gym_config: Optional[GymConfigValue] = None,
     ) -> dict[str, Any]:
         booking = (
@@ -2220,6 +2221,13 @@ class BookingsService:
         if booking is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
 
+        # Authorization: the QR carries a scannable check-in credential, so the
+        # caller must prove they may see it — either a valid capability token (the
+        # check-in link emailed to the member, or the member's own login JWT) or an
+        # authenticated request by the booking's owner. Without one it is refused;
+        # previously a missing token skipped every check (anyone who could resolve
+        # the tenant could read another member's QR).
+        authorized = False
         if access_token:
             payload = verify_token(access_token)
             if payload is None:
@@ -2246,6 +2254,15 @@ class BookingsService:
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Token user does not match booking owner",
                 )
+            authorized = True
+        elif requesting_user is not None and str(requesting_user.id) == str(booking.user_id):
+            authorized = True
+
+        if not authorized:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to view this booking's QR",
+            )
 
         if booking.status not in ACTIVE_USER_BOOKING_STATUSES:
             raise HTTPException(

@@ -23,6 +23,7 @@ from app.dependencies import (
     get_current_tenant,
     get_current_tenant_id,
     get_gym_config_for_active_user,
+    get_optional_current_user,
 )
 from app.models.class_booking import class_booking_status_value
 from app.models.gym_class import GymClass
@@ -115,6 +116,7 @@ def _booking_qr_email(
         tenant_id=tenant_id,
         class_id=booking.class_id,
         booking_id=booking.id,
+        requesting_user=current_user,
     )
     website = TenantWebsiteConfigService.get_active_config(db, tenant_id=tenant_id)
     brand_name = escape(gym_name or getattr(website, "theme_name", None) or settings.PROJECT_NAME)
@@ -515,6 +517,7 @@ def get_booking_qr(
     token: Optional[str] = Query(None),
     current_tenant=Depends(get_current_tenant),
     tenant_id: str = Depends(get_current_tenant_id),
+    current_user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ):
     qr_data = BookingsService.get_checkin_qr(
@@ -523,6 +526,7 @@ def get_booking_qr(
         class_id=class_id,
         booking_id=booking_id,
         access_token=token,
+        requesting_user=current_user,
     )
     wants_html = "text/html" in (request.headers.get("accept") or "").lower()
     if wants_html:
@@ -560,6 +564,7 @@ def view_booking_qr(
     token: Optional[str] = Query(None),
     current_tenant=Depends(get_current_tenant),
     tenant_id: str = Depends(get_current_tenant_id),
+    current_user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ):
     qr_data = BookingsService.get_checkin_qr(
@@ -568,6 +573,7 @@ def view_booking_qr(
         class_id=class_id,
         booking_id=booking_id,
         access_token=token,
+        requesting_user=current_user,
     )
     website = TenantWebsiteConfigService.get_active_config(db, tenant_id=tenant_id)
     brand_name = (
