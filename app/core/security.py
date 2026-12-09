@@ -53,7 +53,8 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
         expire = datetime.utcnow() + expires_delta
     else:
         expire = datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    
+
+    to_encode.setdefault("type", "access")
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
     return encoded_jwt
@@ -70,23 +71,24 @@ def verify_token(token: str) -> Optional[dict]:
         return None
 
 
-# Token types that are not user sessions: refresh tokens, email/OTP verification
-# tokens, and QR check-in tokens. They are signed with the same key as access
-# tokens, so they must be rejected on the user-auth path to prevent token-type
-# confusion (e.g. presenting a refresh token as an access bearer).
-_NON_SESSION_TOKEN_TYPES = {"refresh", "verification", "class_checkin"}
+# Only these token types may act as a user session. Access tokens are stamped
+# type="access"; refresh / verification / QR check-in tokens are signed with the
+# same key but must never authenticate a user (token-type confusion).
+_SESSION_TOKEN_TYPES = {"access"}
 
 
 def verify_access_token(token: str) -> Optional[dict]:
-    """Verify a user-session JWT, rejecting non-session token types.
+    """Verify a user-session JWT, accepting only session token types.
 
-    Access tokens carry no ``type`` claim, so tokens without one are accepted and
-    this stays backward compatible with already-issued sessions.
+    Tokens without a ``type`` are accepted as legacy access tokens, so this stays
+    backward compatible with sessions issued before the claim existed; any other
+    (non-session) type is rejected.
     """
     payload = verify_token(token)
     if payload is None:
         return None
-    if payload.get("type") in _NON_SESSION_TOKEN_TYPES:
+    token_type = payload.get("type")
+    if token_type is not None and token_type not in _SESSION_TOKEN_TYPES:
         return None
     return payload
 
