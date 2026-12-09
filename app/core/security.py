@@ -183,14 +183,32 @@ def create_class_checkin_token(
         expires_delta if expires_delta is not None else timedelta(hours=12)
     )
     to_encode["exp"] = expire
-    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+    return jwt.encode(to_encode, settings.QR_SIGNING_SECRET, algorithm=settings.ALGORITHM)
+
+
+def verify_qr_token(token: str) -> Optional[dict]:
+    """Verify a class check-in QR token.
+
+    Tries the dedicated QR signing secret first, then falls back to SECRET_KEY so
+    QR tokens issued before QR_SIGNING_SECRET was provisioned still validate during
+    the transition. (When QR_SIGNING_SECRET is unset it equals SECRET_KEY, so this
+    is a single check.)
+    """
+    for secret in (settings.QR_SIGNING_SECRET, settings.SECRET_KEY):
+        if not secret:
+            continue
+        try:
+            return jwt.decode(token, secret, algorithms=[settings.ALGORITHM])
+        except JWTError:
+            continue
+    return None
 
 
 def extract_class_checkin_claims(token: str) -> Optional[dict]:
     """
     Decode and validate a class attendance QR token.
     """
-    payload = verify_token(token)
+    payload = verify_qr_token(token)
     if not payload or payload.get("type") != "class_checkin":
         return None
     return {

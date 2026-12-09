@@ -73,6 +73,12 @@ class Settings(BaseSettings):
     # closed in any non-development environment when it is missing or insecure.
     SECRET_KEY: str = Field(default="", env="SECRET_KEY")
     ALGORITHM: str = os.getenv("ALGORITHM", "HS256")
+    # Dedicated secret for class check-in QR tokens, kept separate from the
+    # user-session SECRET_KEY so the main backend (which validates these QR
+    # tokens) never needs to hold the user-session signing secret. Defaults to
+    # SECRET_KEY (unchanged behaviour) until a dedicated value is provisioned;
+    # _enforce_secret_key() fills that fallback in.
+    QR_SIGNING_SECRET: str = Field(default="", env="QR_SIGNING_SECRET")
     # Access JWT lifetime (login / Bearer). Override via ACCESS_TOKEN_EXPIRE_MINUTES in .env
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(
         default=1440,
@@ -258,6 +264,11 @@ class Settings(BaseSettings):
                 "SECRET_KEY is not set; using an insecure development fallback. "
                 "Never run a deployed environment this way."
             )
+
+        # QR tokens default to the user-session secret until a dedicated QR secret
+        # is provisioned, so behaviour is unchanged until then.
+        if not (self.QR_SIGNING_SECRET or "").strip():
+            self.QR_SIGNING_SECRET = self.SECRET_KEY
         return self
 
     class Config:

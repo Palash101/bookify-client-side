@@ -33,6 +33,7 @@ from app.core.settings import settings
 from app.core.security import (
     create_class_checkin_token,
     extract_class_checkin_claims,
+    verify_qr_token,
     verify_token,
 )
 from app.schemas.booking import PaymentMode
@@ -2229,7 +2230,9 @@ class BookingsService:
         # the tenant could read another member's QR).
         authorized = False
         if access_token:
-            payload = verify_token(access_token)
+            # The access token is either the member's login JWT (SECRET_KEY) or the
+            # QR's own check-in token (QR signing secret), so try both.
+            payload = verify_token(access_token) or verify_qr_token(access_token)
             if payload is None:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -2285,7 +2288,7 @@ class BookingsService:
         expires_at: Optional[str] = None
         # A stored token that no longer verifies (older ones expired 24h after booking,
         # often before the class) is replaced; the QR must still scan at the class.
-        if not token or verify_token(token) is None:
+        if not token or verify_qr_token(token) is None:
             token = create_class_checkin_token(
                 booking_id=str(booking.id),
                 class_id=str(class_id),
