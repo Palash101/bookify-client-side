@@ -1,9 +1,13 @@
+import logging
+import uuid
 from datetime import datetime, timedelta
 from typing import Optional
 from jose import JWTError, jwt
 import bcrypt
 from passlib.hash import bcrypt_sha256 as _bcrypt_sha256
 from app.core.settings import settings
+
+logger = logging.getLogger(__name__)
 
 
 def verify_password(plain_password: str, hashed_password: Optional[str]) -> bool:
@@ -55,6 +59,10 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
         expire = datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
 
     to_encode.setdefault("type", "access")
+    # A per-token id (jti) and issued-at (iat) make the token individually
+    # revocable (see revoke_token / _is_revoked) and auditable.
+    to_encode.setdefault("jti", uuid.uuid4().hex)
+    to_encode.setdefault("iat", datetime.utcnow())
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
     return encoded_jwt
@@ -71,6 +79,65 @@ def verify_token(token: str) -> Optional[dict]:
         return None
 
 
+# --- Token revocation (logout) -------------------------------------------------
+# A denylist of revoked token ids (jti) kept in the shared Redis. Each entry
+# expires with the token itself, so the list stays small and self-cleaning.
+# The check fails OPEN: if Redis is unavailable, a valid-signature token is still
+# accepted, so a Redis blip never logs the whole member base out.
+_REVOKED_KEY_PREFIX = "revoked:jti:"
+
+
+def _revocation_redis():
+    """Best-effort handle to the Redis used for the revocation denylist, or None."""
+    try:
+        from app.core.redis.client import get_redis_client
+        return get_redis_client()
+    except Exception:  # pragma: no cover - defensive
+        return None
+
+
+def _is_revoked(jti: Optional[str]) -> bool:
+    if not jti:
+        return False
+    client = _revocation_redis()
+    if client is None:
+        return False  # fail open
+    try:
+        return bool(client.exists(_REVOKED_KEY_PREFIX + jti))
+    except Exception:
+        logger.warning("Revocation check skipped: Redis unavailable", exc_info=True)
+        return False  # fail open
+
+
+def revoke_token(token: str) -> bool:
+    """Revoke a token on logout by adding its id to the denylist.
+
+    The entry is given a TTL equal to the token's own remaining lifetime, so it
+    is dropped automatically once the token would have expired anyway. Returns
+    True when the token is (or already was) unusable, False if it could not be
+    recorded (e.g. Redis down) and may still be accepted until it expires.
+    """
+    payload = verify_token(token)
+    if not payload:
+        return False
+    jti = payload.get("jti")
+    if not jti:
+        return False
+    exp = payload.get("exp")
+    ttl = int(exp - datetime.utcnow().timestamp()) if exp else 0
+    if ttl <= 0:
+        return True  # already expired; nothing to deny
+    client = _revocation_redis()
+    if client is None:
+        return False
+    try:
+        client.setex(_REVOKED_KEY_PREFIX + jti, ttl, "1")
+        return True
+    except Exception:
+        logger.warning("Failed to record token revocation in Redis", exc_info=True)
+        return False
+
+
 # Only these token types may act as a user session. Access tokens are stamped
 # type="access"; refresh / verification / QR check-in tokens are signed with the
 # same key but must never authenticate a user (token-type confusion).
@@ -82,13 +149,16 @@ def verify_access_token(token: str) -> Optional[dict]:
 
     Tokens without a ``type`` are accepted as legacy access tokens, so this stays
     backward compatible with sessions issued before the claim existed; any other
-    (non-session) type is rejected.
+    (non-session) type is rejected. A token that has been revoked (logout) is
+    rejected regardless of type.
     """
     payload = verify_token(token)
     if payload is None:
         return None
     token_type = payload.get("type")
     if token_type is not None and token_type not in _SESSION_TOKEN_TYPES:
+        return None
+    if _is_revoked(payload.get("jti")):
         return None
     return payload
 
@@ -148,6 +218,7 @@ def create_refresh_token(data: dict, expires_delta: Optional[timedelta] = None) 
     else:
         expire = datetime.utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
     
+    to_encode.setdefault("jti", uuid.uuid4().hex)
     to_encode.update({"exp": expire, "type": "refresh"})
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
     return encoded_jwt
@@ -155,10 +226,12 @@ def create_refresh_token(data: dict, expires_delta: Optional[timedelta] = None) 
 
 def verify_refresh_token(token: str) -> Optional[dict]:
     """
-    Verify and decode a refresh token.
+    Verify and decode a refresh token. A revoked (logged-out) token is rejected.
     """
     payload = verify_token(token)
     if payload and payload.get("type") == "refresh":
+        if _is_revoked(payload.get("jti")):
+            return None
         return payload
     return None
 
