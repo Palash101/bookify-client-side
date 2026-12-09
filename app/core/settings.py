@@ -1,9 +1,20 @@
 from pydantic_settings import BaseSettings
-from pydantic import Field
+from pydantic import Field, model_validator
 from typing import List, Optional
 from functools import lru_cache
+import logging
 import os
 from dotenv import load_dotenv
+
+logger = logging.getLogger(__name__)
+
+# The old built-in SECRET_KEY default. It is public (checked into source history),
+# so it must never be used to sign tokens in a real environment.
+_INSECURE_SECRET_DEFAULT = "fitnez-qr-shared-secret-2026-9xK7pL2vQm8Rt4Yn3Hz1Ab6Wu5Cs9Df"
+# Used only to let local/dev/test boot without provisioning a secret. Never prod.
+_DEV_SECRET_FALLBACK = "dev-insecure-secret-change-me"
+# Environments allowed to run without a real, provisioned SECRET_KEY.
+_DEV_ENVIRONMENTS = {"development", "dev", "local", "test", "testing"}
 
 load_dotenv(".env")
 
@@ -57,10 +68,10 @@ class Settings(BaseSettings):
     POSTGRES_POOL_RECYCLE: int = Field(default=1_800, env="POSTGRES_POOL_RECYCLE")
 
     # Security
-    SECRET_KEY: str = os.getenv(
-        "SECRET_KEY",
-        "fitnez-qr-shared-secret-2026-9xK7pL2vQm8Rt4Yn3Hz1Ab6Wu5Cs9Df",
-    )
+    # No built-in default: the signing secret must be provisioned via the
+    # SECRET_KEY env var / Secret Manager. _enforce_secret_key() (below) fails
+    # closed in any non-development environment when it is missing or insecure.
+    SECRET_KEY: str = Field(default="", env="SECRET_KEY")
     ALGORITHM: str = os.getenv("ALGORITHM", "HS256")
     # Access JWT lifetime (login / Bearer). Override via ACCESS_TOKEN_EXPIRE_MINUTES in .env
     ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(
@@ -216,6 +227,39 @@ class Settings(BaseSettings):
             return True
         return not self.GCP_PROJECT_ID
     
+    @model_validator(mode="after")
+    def _enforce_secret_key(self) -> "Settings":
+        """Fail closed on the JWT signing secret outside development.
+
+        In production/staging the public built-in default (or an empty value) is
+        refused at startup, so the service cannot silently sign tokens with a
+        secret an attacker already knows. Development may boot with a clearly
+        insecure fallback, with a loud warning.
+        """
+        environment = (self.ENVIRONMENT or "").strip().lower()
+        is_development = environment in _DEV_ENVIRONMENTS
+        key = (self.SECRET_KEY or "").strip()
+
+        if not is_development:
+            if not key:
+                raise ValueError(
+                    "SECRET_KEY is not set. It must be provisioned to a strong, "
+                    f"secret value in '{environment or 'production'}' "
+                    "(env var / Secret Manager). Refusing to start."
+                )
+            if key == _INSECURE_SECRET_DEFAULT:
+                raise ValueError(
+                    "SECRET_KEY is set to the public built-in default, which is "
+                    "not secret. Provision a unique secret value. Refusing to start."
+                )
+        elif not key:
+            self.SECRET_KEY = _DEV_SECRET_FALLBACK
+            logger.warning(
+                "SECRET_KEY is not set; using an insecure development fallback. "
+                "Never run a deployed environment this way."
+            )
+        return self
+
     class Config:
         case_sensitive = True
 
