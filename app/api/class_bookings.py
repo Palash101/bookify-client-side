@@ -193,7 +193,7 @@ async def _send_booking_qr_email(message: dict, booking_id) -> None:
 
 
 def _booking_qr_html(*, qr_svg: str, brand_name: str, logo_url: Optional[str], primary_color: str) -> str:
-    safe_name = escape(brand_name or "Bookify")
+    safe_name = escape(brand_name or "Fitnez Studios")
     safe_logo = escape(logo_url) if logo_url else ""
     safe_primary = escape(primary_color or "#1d4ed8")
     phone_icon = f"""
@@ -375,7 +375,7 @@ def _build_branded_qr_svg(
         import qrcode.image.svg
 
     accent = _safe_hex_color(primary_color, "#1d4ed8")
-    safe_name = escape(brand_name or "Bookify")
+    safe_name = escape(brand_name or "Fitnez Studios")
     safe_logo = escape(logo_url) if logo_url else ""
 
     factory = qrcode.image.svg.SvgPathImage
@@ -534,7 +534,7 @@ def get_booking_qr(
         brand_name = (
             getattr(current_tenant, "name", None)
             or getattr(website, "theme_name", None)
-            or "Bookify"
+            or "Fitnez Studios"
         )
         logo_url = getattr(website, "logo_url", None) if website else None
         primary_color = getattr(website, "primary_color", None) if website else None
@@ -579,7 +579,7 @@ def view_booking_qr(
     brand_name = (
         getattr(current_tenant, "name", None)
         or getattr(website, "theme_name", None)
-        or "Bookify"
+        or "Fitnez Studios"
     )
     logo_url = getattr(website, "logo_url", None) if website else None
     primary_color = getattr(website, "primary_color", None) if website else None
