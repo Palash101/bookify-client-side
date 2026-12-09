@@ -58,7 +58,7 @@ def custom_openapi():
     openapi_schema = get_openapi(
         title=settings.PROJECT_NAME,
         version=settings.VERSION,
-        description="Bookify API - Multi-tenant booking platform",
+        description="Fitnez Studios API - Multi-tenant booking platform",
         routes=app.routes,
     )
     

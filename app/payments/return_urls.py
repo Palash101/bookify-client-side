@@ -167,7 +167,7 @@ def build_client_return_url(
       https://{host}/payment-success?session_id=...&status=success
       https://{host}/payment-failed?session_id=...&status=cancelled
     App:
-      bookify://payment/success?session_id=...&status=success
+      fitnezstudios://payment/success?session_id=...&status=success
     """
     params: dict[str, str] = {"session_id": session_id}
     has_error = bool(extra and extra.get("error"))

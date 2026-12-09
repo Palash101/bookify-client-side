@@ -33,6 +33,7 @@ from app.core.settings import settings
 from app.core.security import (
     create_class_checkin_token,
     extract_class_checkin_claims,
+    verify_qr_token,
     verify_token,
 )
 from app.schemas.booking import PaymentMode
@@ -2206,6 +2207,7 @@ class BookingsService:
         class_id: UUID,
         booking_id: UUID,
         access_token: Optional[str] = None,
+        requesting_user: Optional[User] = None,
         gym_config: Optional[GymConfigValue] = None,
     ) -> dict[str, Any]:
         booking = (
@@ -2220,8 +2222,17 @@ class BookingsService:
         if booking is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
 
+        # Authorization: the QR carries a scannable check-in credential, so the
+        # caller must prove they may see it — either a valid capability token (the
+        # check-in link emailed to the member, or the member's own login JWT) or an
+        # authenticated request by the booking's owner. Without one it is refused;
+        # previously a missing token skipped every check (anyone who could resolve
+        # the tenant could read another member's QR).
+        authorized = False
         if access_token:
-            payload = verify_token(access_token)
+            # The access token is either the member's login JWT (SECRET_KEY) or the
+            # QR's own check-in token (QR signing secret), so try both.
+            payload = verify_token(access_token) or verify_qr_token(access_token)
             if payload is None:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -2246,6 +2257,15 @@ class BookingsService:
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Token user does not match booking owner",
                 )
+            authorized = True
+        elif requesting_user is not None and str(requesting_user.id) == str(booking.user_id):
+            authorized = True
+
+        if not authorized:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to view this booking's QR",
+            )
 
         if booking.status not in ACTIVE_USER_BOOKING_STATUSES:
             raise HTTPException(
@@ -2268,7 +2288,7 @@ class BookingsService:
         expires_at: Optional[str] = None
         # A stored token that no longer verifies (older ones expired 24h after booking,
         # often before the class) is replaced; the QR must still scan at the class.
-        if not token or verify_token(token) is None:
+        if not token or verify_qr_token(token) is None:
             token = create_class_checkin_token(
                 booking_id=str(booking.id),
                 class_id=str(class_id),

@@ -21,7 +21,9 @@ from app.schemas.user import (
 )
 from app.models.user import User as UserModel
 from app.dependencies import get_current_tenant_id, get_current_active_user
+from app.core.security import revoke_token
 from app.services.auth_service.auth_service import AuthService
+from typing import Optional
 from app.services import gym_user_type_service, onboarding_service
 from app.services.gym_config_service import GymConfigService
 from app.core.settings import settings
@@ -307,6 +309,30 @@ def refresh_token(
         "refresh_token": new_refresh_token,
         "token_type": "bearer"
     }
+
+
+@router.post("/logout", response_model=MessageResponse)
+def logout(
+    request: Request,
+    token_data: Optional[RefreshTokenRequest] = None,
+    current_user: UserModel = Depends(get_current_active_user),
+):
+    """
+    Log out: revoke the caller's tokens so they can no longer be used.
+
+    Revokes the bearer access token (from the ``Authorization`` header) and, when
+    supplied, the refresh token in the body. Once Redis records the revocation the
+    tokens are rejected immediately; revocation fails open if Redis is down (see
+    ``security.revoke_token``), so the response does not fail on that account.
+    """
+    auth_header = request.headers.get("Authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        access_token = auth_header.split(" ", 1)[1].strip()
+        if access_token:
+            revoke_token(access_token)
+    if token_data and token_data.refresh_token:
+        revoke_token(token_data.refresh_token)
+    return {"success": True, "message": "Logged out"}
 
 
 def _profile(db: Session, user: UserModel) -> UserMeResponse:

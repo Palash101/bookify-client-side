@@ -23,6 +23,7 @@ from app.dependencies import (
     get_current_tenant,
     get_current_tenant_id,
     get_gym_config_for_active_user,
+    get_optional_current_user,
 )
 from app.models.class_booking import class_booking_status_value
 from app.models.gym_class import GymClass
@@ -115,6 +116,7 @@ def _booking_qr_email(
         tenant_id=tenant_id,
         class_id=booking.class_id,
         booking_id=booking.id,
+        requesting_user=current_user,
     )
     website = TenantWebsiteConfigService.get_active_config(db, tenant_id=tenant_id)
     brand_name = escape(gym_name or getattr(website, "theme_name", None) or settings.PROJECT_NAME)
@@ -191,7 +193,7 @@ async def _send_booking_qr_email(message: dict, booking_id) -> None:
 
 
 def _booking_qr_html(*, qr_svg: str, brand_name: str, logo_url: Optional[str], primary_color: str) -> str:
-    safe_name = escape(brand_name or "Bookify")
+    safe_name = escape(brand_name or "Fitnez Studios")
     safe_logo = escape(logo_url) if logo_url else ""
     safe_primary = escape(primary_color or "#1d4ed8")
     phone_icon = f"""
@@ -373,7 +375,7 @@ def _build_branded_qr_svg(
         import qrcode.image.svg
 
     accent = _safe_hex_color(primary_color, "#1d4ed8")
-    safe_name = escape(brand_name or "Bookify")
+    safe_name = escape(brand_name or "Fitnez Studios")
     safe_logo = escape(logo_url) if logo_url else ""
 
     factory = qrcode.image.svg.SvgPathImage
@@ -515,6 +517,7 @@ def get_booking_qr(
     token: Optional[str] = Query(None),
     current_tenant=Depends(get_current_tenant),
     tenant_id: str = Depends(get_current_tenant_id),
+    current_user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ):
     qr_data = BookingsService.get_checkin_qr(
@@ -523,6 +526,7 @@ def get_booking_qr(
         class_id=class_id,
         booking_id=booking_id,
         access_token=token,
+        requesting_user=current_user,
     )
     wants_html = "text/html" in (request.headers.get("accept") or "").lower()
     if wants_html:
@@ -530,7 +534,7 @@ def get_booking_qr(
         brand_name = (
             getattr(current_tenant, "name", None)
             or getattr(website, "theme_name", None)
-            or "Bookify"
+            or "Fitnez Studios"
         )
         logo_url = getattr(website, "logo_url", None) if website else None
         primary_color = getattr(website, "primary_color", None) if website else None
@@ -560,6 +564,7 @@ def view_booking_qr(
     token: Optional[str] = Query(None),
     current_tenant=Depends(get_current_tenant),
     tenant_id: str = Depends(get_current_tenant_id),
+    current_user: Optional[User] = Depends(get_optional_current_user),
     db: Session = Depends(get_db),
 ):
     qr_data = BookingsService.get_checkin_qr(
@@ -568,12 +573,13 @@ def view_booking_qr(
         class_id=class_id,
         booking_id=booking_id,
         access_token=token,
+        requesting_user=current_user,
     )
     website = TenantWebsiteConfigService.get_active_config(db, tenant_id=tenant_id)
     brand_name = (
         getattr(current_tenant, "name", None)
         or getattr(website, "theme_name", None)
-        or "Bookify"
+        or "Fitnez Studios"
     )
     logo_url = getattr(website, "logo_url", None) if website else None
     primary_color = getattr(website, "primary_color", None) if website else None
