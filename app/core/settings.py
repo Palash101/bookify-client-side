@@ -120,7 +120,7 @@ class Settings(BaseSettings):
     # (FQDN, or slug + this base domain), else this origin + /payment-success|/payment-failed.
     # App: deep links below.
     PAYMENT_WEB_ORIGIN: str = Field(
-        default="https://bookify-web-app-fawn.vercel.app",
+        default="https://app.fitnezstudios.com",
         env="PAYMENT_WEB_ORIGIN",
     )
     # When organizations.domain is a slug (e.g. "powergym"), redirect to
@@ -130,11 +130,11 @@ class Settings(BaseSettings):
         env="PAYMENT_TENANT_BASE_DOMAIN",
     )
     PAYMENT_SUCCESS_DEEP_LINK: str = Field(
-        default="bookify://payment/success",
+        default="fitnezstudios://payment/success",
         env="PAYMENT_SUCCESS_DEEP_LINK",
     )
     PAYMENT_CANCEL_DEEP_LINK: str = Field(
-        default="bookify://payment/cancel",
+        default="fitnezstudios://payment/cancel",
         env="PAYMENT_CANCEL_DEEP_LINK",
     )
 
