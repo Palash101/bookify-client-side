@@ -1,4 +1,5 @@
 import logging
+import secrets
 import uuid
 from datetime import datetime, timedelta
 from typing import Optional
@@ -236,59 +237,27 @@ def verify_refresh_token(token: str) -> Optional[dict]:
     return None
 
 
-def create_class_checkin_token(
-    *,
-    booking_id: str,
-    class_id: str,
-    tenant_id: str,
-    user_id: str,
-    expires_delta: Optional[timedelta] = None,
-) -> str:
-    """
-    Create a signed token used inside class attendance QR codes.
-    """
-    to_encode = {
-        "type": "class_checkin",
-        "booking_id": booking_id,
-        "class_id": class_id,
-        "tenant_id": tenant_id,
-        "user_id": user_id,
-    }
-    expire = datetime.utcnow() + (
-        expires_delta if expires_delta is not None else timedelta(hours=12)
-    )
-    to_encode["exp"] = expire
-    return jwt.encode(to_encode, settings.QR_SIGNING_SECRET, algorithm=settings.ALGORITHM)
+# 256 bits of entropy: unguessable, yet short enough for a low-density QR.
+_CHECKIN_TOKEN_BYTES = 32
 
 
-def verify_qr_token(token: str) -> Optional[dict]:
-    """Verify a class check-in QR token.
-
-    Tries the dedicated QR signing secret first, then falls back to SECRET_KEY so
-    QR tokens issued before QR_SIGNING_SECRET was provisioned still validate during
-    the transition. (When QR_SIGNING_SECRET is unset it equals SECRET_KEY, so this
-    is a single check.)
+def create_class_checkin_token() -> str:
     """
-    for secret in (settings.QR_SIGNING_SECRET, settings.SECRET_KEY):
-        if not secret:
-            continue
-        try:
-            return jwt.decode(token, secret, algorithms=[settings.ALGORITHM])
-        except JWTError:
-            continue
-    return None
+    Opaque, random check-in code carried inside the attendance QR.
+
+    Unlike a JWT, the code holds no claims and no expiry: the booking row is the
+    source of truth. It is stored on ``class_bookings.checkin_token`` and resolved
+    back to the booking on scan, where validity (status + class time window) is
+    enforced server-side. This keeps the QR small, leaks no booking data, and lets
+    us revoke a code instantly by clearing/rotating it on the booking. No signing
+    secret is involved, so QR_SIGNING_SECRET is no longer needed for check-in codes.
+    """
+    return secrets.token_urlsafe(_CHECKIN_TOKEN_BYTES)
 
 
-def extract_class_checkin_claims(token: str) -> Optional[dict]:
+def is_legacy_checkin_token(token: Optional[str]) -> bool:
     """
-    Decode and validate a class attendance QR token.
+    True if ``token`` is an old self-contained JWT (``header.payload.signature``)
+    rather than an opaque code, so callers can rotate it to the new format.
     """
-    payload = verify_qr_token(token)
-    if not payload or payload.get("type") != "class_checkin":
-        return None
-    return {
-        "booking_id": payload.get("booking_id"),
-        "class_id": payload.get("class_id"),
-        "tenant_id": payload.get("tenant_id"),
-        "user_id": payload.get("user_id"),
-    }
+    return bool(token) and token.count(".") == 2

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
+import secrets
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as time_type, timedelta, timezone as dt_timezone
 from decimal import Decimal
@@ -32,8 +33,7 @@ from fastapi import HTTPException, status
 from app.core.settings import settings
 from app.core.security import (
     create_class_checkin_token,
-    extract_class_checkin_claims,
-    verify_qr_token,
+    is_legacy_checkin_token,
     verify_token,
 )
 from app.schemas.booking import PaymentMode
@@ -579,21 +579,6 @@ def _class_starts_at(gym_class: GymClass, tz: ZoneInfo) -> Optional[datetime]:
     return datetime(d.year, d.month, d.day, t.hour, t.minute, t.second, tzinfo=tz)
 
 
-# A check-in QR stays valid until this long after its class ends.
-CHECKIN_QR_GRACE = timedelta(hours=12)
-
-
-def _checkin_token_lifetime(gym_class: GymClass, tz: ZoneInfo) -> timedelta:
-    """From now until the class ends (plus CHECKIN_QR_GRACE); at least 24 hours."""
-    starts_at = _class_starts_at(gym_class, tz)
-    if starts_at is None:
-        return timedelta(hours=24)
-    ends_at = starts_at
-    if gym_class.end_time and gym_class.end_time > gym_class.start_time:
-        ends_at = starts_at.replace(
-            hour=gym_class.end_time.hour, minute=gym_class.end_time.minute, second=gym_class.end_time.second
-        )
-    return max(ends_at + CHECKIN_QR_GRACE - datetime.now(tz), timedelta(hours=24))
 
 
 def _attendance_recorded(booking: ClassBooking) -> bool:
@@ -2169,6 +2154,9 @@ class BookingsService:
             booking.cancelled_at = now
             booking.cancelled_by_user_id = user.id
             booking.cancellation_reason = (reason or "").strip() or None
+            # Revoke the check-in code: a cancelled booking's QR must stop scanning,
+            # and any already-issued/emailed QR dies immediately.
+            booking.checkin_token = None
 
             # Waitlisted bookings are refunded in full whatever the window (§3).
             _refund_wallet_for_cancelled_booking(
@@ -2230,34 +2218,41 @@ class BookingsService:
         # the tenant could read another member's QR).
         authorized = False
         if access_token:
-            # The access token is either the member's login JWT (SECRET_KEY) or the
-            # QR's own check-in token (QR signing secret), so try both.
-            payload = verify_token(access_token) or verify_qr_token(access_token)
-            if payload is None:
+            payload = verify_token(access_token)
+            if payload is not None:
+                # A JWT: the member's login, or a legacy class_checkin QR token.
+                token_tenant = str(payload.get("tenant_id") or "").strip()
+                if payload.get("type") == "class_checkin":
+                    if str(payload.get("booking_id") or "") != str(booking.id):
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Token is for another booking",
+                        )
+                token_user_id = str(payload.get("sub") or payload.get("user_id") or "").strip()
+                if token_tenant != str(tenant_id):
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Token tenant does not match booking tenant",
+                    )
+                if token_user_id != str(booking.user_id):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Token user does not match booking owner",
+                    )
+                authorized = True
+            elif (
+                booking.checkin_token
+                and secrets.compare_digest(access_token.strip(), booking.checkin_token)
+            ):
+                # The opaque check-in code itself (the emailed QR link): possession of
+                # the booking's own code authorizes viewing it. compare_digest avoids a
+                # timing oracle.
+                authorized = True
+            else:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Invalid token",
                 )
-            token_tenant = str(payload.get("tenant_id") or "").strip()
-            # The QR's own check-in token (the link in the booking email) or the member's login.
-            if payload.get("type") == "class_checkin":
-                if str(payload.get("booking_id") or "") != str(booking.id):
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail="Token is for another booking",
-                    )
-            token_user_id = str(payload.get("sub") or payload.get("user_id") or "").strip()
-            if token_tenant != str(tenant_id):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Token tenant does not match booking tenant",
-                )
-            if token_user_id != str(booking.user_id):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Token user does not match booking owner",
-                )
-            authorized = True
         elif requesting_user is not None and str(requesting_user.id) == str(booking.user_id):
             authorized = True
 
@@ -2286,16 +2281,11 @@ class BookingsService:
 
         token = booking.checkin_token
         expires_at: Optional[str] = None
-        # A stored token that no longer verifies (older ones expired 24h after booking,
-        # often before the class) is replaced; the QR must still scan at the class.
-        if not token or verify_qr_token(token) is None:
-            token = create_class_checkin_token(
-                booking_id=str(booking.id),
-                class_id=str(class_id),
-                tenant_id=str(tenant_id),
-                user_id=str(booking.user_id),
-                expires_delta=_checkin_token_lifetime(gym_class, _tenant_tz(db, tenant_id, config)),
-            )
+        # Mint an opaque code on first use, and rotate any old JWT-style token to the
+        # smaller opaque format. Validity is enforced at scan time (status + class
+        # window), so the code itself needs no expiry.
+        if not token or is_legacy_checkin_token(token):
+            token = create_class_checkin_token()
             booking.checkin_token = token
             db.flush()
             db.commit()
@@ -2318,25 +2308,9 @@ class BookingsService:
         qr_token: str,
         gym_config: Optional[GymConfigValue] = None,
     ) -> dict[str, Any]:
-        claims = extract_class_checkin_claims(qr_token)
-        if not claims:
+        token = (qr_token or "").strip()
+        if not token:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid QR code")
-
-        if str(claims.get("tenant_id")) != str(tenant_id):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="QR does not belong to this gym")
-
-        try:
-            token_booking_id = UUID(str(claims.get("booking_id")))
-            token_class_id = UUID(str(claims.get("class_id")))
-            token_user_id = UUID(str(claims.get("user_id")))
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid QR code data")
-
-        if token_class_id != class_id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="This QR code is for a different class",
-            )
 
         gym_class = BookingsService._load_class_for_tenant(db, tenant_id, class_id)
         if gym_class is None:
@@ -2349,18 +2323,20 @@ class BookingsService:
                 detail="QR code check-in is disabled for this gym",
             )
 
+        # Resolve the opaque code to its booking. The lookup is scoped by tenant and
+        # class, so a code from another gym or class simply does not match (404) and
+        # reveals nothing. The booking row is the source of truth; no claims to trust.
         booking = (
             db.query(ClassBooking)
             .filter(
-                ClassBooking.id == token_booking_id,
+                ClassBooking.checkin_token == token,
                 ClassBooking.class_id == class_id,
                 ClassBooking.tenant_id == tenant_id,
-                ClassBooking.user_id == token_user_id,
             )
             .first()
         )
         if booking is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid or expired QR code")
 
         if booking.status not in CHECKIN_ELIGIBLE_STATUSES:
             raise HTTPException(
