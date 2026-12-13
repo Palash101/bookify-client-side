@@ -1,17 +1,17 @@
-"""The booking QR email: the QR is inside the email, scans at the class, and its link works."""
+"""The booking QR email: the QR is inside the email, scans at the class, and its link works.
+
+The QR carries an opaque, random check-in code (not a JWT): it holds no booking data
+and no expiry. Validity is enforced server-side at scan time, and the code is revocable.
+"""
 from __future__ import annotations
 
-import uuid
-from datetime import datetime, timedelta
-
 import pytest
-from jose import jwt
 
 from app.api import class_bookings
-from app.core.security import create_class_checkin_token
+from app.core.security import create_class_checkin_token, is_legacy_checkin_token
 
 from tests.conftest import TENANT_ID
-from tests.test_booking_rules import TZ, _book, bf, gym  # noqa: F401  (fixtures)
+from tests.test_booking_rules import _book, bf, gym  # noqa: F401  (fixtures)
 
 
 @pytest.fixture()
@@ -56,10 +56,12 @@ def test_email_carries_the_qr_as_an_inline_png(qr_booking, sent, bf):
     assert png == class_bookings._booking_qr_png(token)  # the QR is the booking's check-in token
 
 
-def test_qr_stays_valid_until_after_the_class(qr_booking, bf):
+def test_qr_code_is_opaque_not_a_jwt(qr_booking, bf):
     token = bf.booking(qr_booking["booking_id"])["checkin_token"]
-    expires = datetime.fromtimestamp(jwt.get_unverified_claims(token)["exp"], TZ)
-    assert expires > datetime.now(TZ) + timedelta(days=3)  # the class is 3 days ahead
+    # No claims, no signature: an opaque URL-safe code, so the QR stays small.
+    assert not is_legacy_checkin_token(token)
+    assert "." not in token
+    assert len(token) < 100
 
 
 def test_open_qr_link_works_without_signing_in(qr_booking, sent, client):
@@ -71,25 +73,21 @@ def test_open_qr_link_works_without_signing_in(qr_booking, sent, client):
     assert r.headers["content-type"].startswith("image/svg+xml")
 
 
-def test_a_qr_token_only_opens_its_own_booking(qr_booking, client):
-    other = create_class_checkin_token(
-        booking_id=str(uuid.uuid4()), class_id=str(qr_booking["class_id"]),
-        tenant_id=TENANT_ID, user_id=str(qr_booking["member"]["id"]),
-    )
+def test_a_foreign_code_does_not_open_a_booking(qr_booking, client):
+    other = create_class_checkin_token()  # a random code that is no booking's own
     path = (f"/api/v1/client/classes/{qr_booking['class_id']}/bookings/{qr_booking['booking_id']}"
             f"/qr/view?tenant_id={TENANT_ID}&token={other}")
-    assert client.get(path).status_code == 403
+    assert client.get(path).status_code == 401
 
 
-def test_an_expired_stored_qr_is_replaced(qr_booking, bf, client):
-    expired = create_class_checkin_token(
-        booking_id=str(qr_booking["booking_id"]), class_id=str(qr_booking["class_id"]),
-        tenant_id=TENANT_ID, user_id=str(qr_booking["member"]["id"]), expires_delta=timedelta(seconds=-1),
-    )
-    bf._exec("update class_bookings set checkin_token = :t where id = :id", t=expired, id=qr_booking["booking_id"])
+def test_a_legacy_jwt_token_is_rotated_to_opaque(qr_booking, bf, client):
+    legacy = "header.payload.signature"  # shaped like an old self-contained JWT
+    bf._exec("update class_bookings set checkin_token = :t where id = :id",
+             t=legacy, id=qr_booking["booking_id"])
 
     r = client.get(f"/api/v1/client/classes/{qr_booking['class_id']}/bookings/{qr_booking['booking_id']}/qr",
                    headers=qr_booking["member"]["auth"])
     assert r.status_code == 200, r.text
     fresh = r.json()["data"]["qr_token"]
-    assert fresh != expired and bf.booking(qr_booking["booking_id"])["checkin_token"] == fresh
+    assert fresh != legacy and not is_legacy_checkin_token(fresh)
+    assert bf.booking(qr_booking["booking_id"])["checkin_token"] == fresh
