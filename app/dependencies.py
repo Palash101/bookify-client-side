@@ -203,22 +203,14 @@ def get_current_staff_or_trainer(
 
 def get_current_trainer(
     current_user: User = Depends(get_current_active_user),
-    db: Session = Depends(get_db),
 ) -> User:
-    """Gate the /trainer APIs to trainer-role users (plus admins, who run the gym).
+    """Gate the /trainer APIs strictly to users whose ``user_type`` is ``trainer``.
 
-    Role is keyed on ``roles.key`` (the canonical discriminator); ``user_type`` is a
-    secondary check for older rows where the role wasn't set. ``get_current_active_user``
-    has already enforced the tenant match, so this only decides *who* may act.
+    Only ``user_type == "trainer"`` is allowed — not admin, staff or senior_trainer,
+    and the ``roles.key`` role is not consulted. ``get_current_active_user`` has already
+    enforced the tenant match, so this only decides *who* may act.
     """
-    role_key = db.query(Role.key).filter(Role.id == current_user.role_id).scalar()
-    normalized_role = str(role_key or "").strip().lower()
-    normalized_user_type = str(current_user.user_type or "").strip().lower()
-
-    if (
-        normalized_role not in {"trainer", "senior_trainer", "admin"}
-        and normalized_user_type not in {"trainer", "senior_trainer", "admin"}
-    ):
+    if str(current_user.user_type or "").strip().lower() != "trainer":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Trainer access only.",
