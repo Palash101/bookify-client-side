@@ -34,6 +34,7 @@ from app.schemas.trainer_portal import (
     TrainerSlotsResponse,
 )
 from app.schemas.transactions import build_pagination
+from app.api.class_bookings import _persist_booking_write
 from app.services.bookings_service import BookingsService
 from app.services.trainer_portal_service import TrainerPortalService
 
@@ -236,16 +237,21 @@ def book_for_client(
     actor_note = f"Booked by trainer {current_user.id}"
     notes = f"{actor_note} — {body.notes.strip()}" if body.notes and body.notes.strip() else actor_note
 
-    booking, _wallet_txn = BookingsService.create(
+    # _persist_booking_write runs the write then commits (and maps DB conflicts),
+    # the same wrapper the member booking endpoints use.
+    booking, _wallet_txn = _persist_booking_write(
         db,
-        current_user.tenant_id,
-        client,
-        body.class_id,
-        "package",
-        body.user_package_purchase_id,
-        body.seat_id,
-        notes,
-        on_behalf=True,
+        lambda: BookingsService.create(
+            db,
+            current_user.tenant_id,
+            client,
+            body.class_id,
+            "package",
+            body.user_package_purchase_id,
+            body.seat_id,
+            notes,
+            on_behalf=True,
+        ),
     )
     return {
         "success": True,
@@ -273,14 +279,17 @@ def cancel_for_client(
     booking = TrainerPortalService.assert_my_booking(
         db, tenant_id=current_user.tenant_id, trainer_id=current_user.id, booking_id=booking_id
     )
-    cancelled, promoted = BookingsService.cancel(
+    cancelled, promoted = _persist_booking_write(
         db,
-        current_user.tenant_id,
-        current_user,
-        booking.class_id,
-        booking_id,
-        body.reason,
-        on_behalf=True,
+        lambda: BookingsService.cancel(
+            db,
+            current_user.tenant_id,
+            current_user,
+            booking.class_id,
+            booking_id,
+            body.reason,
+            on_behalf=True,
+        ),
     )
     return {
         "success": True,
