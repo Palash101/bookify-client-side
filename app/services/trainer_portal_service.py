@@ -7,7 +7,7 @@ they come in a later phase and must reuse BookingsService's validation engine.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, time
 from typing import List, Optional, Tuple
 
 from fastapi import HTTPException, status
@@ -16,9 +16,15 @@ from sqlalchemy.orm import Session
 
 from app.models.class_booking import ClassBooking, ClassBookingStatus
 from app.models.client_trainer import ClientTrainer
+from app.models.fitness_program import FitnessProgram
 from app.models.gym_class import GymClass
 from app.models.user import User
+from app.services.classes_service.classes_service import ClassesService
 from app.services.trainer_assignment_service import CUSTOMER_TYPES
+
+# A trainer-created slot is a published, package-payable, one-to-one class by default.
+SLOT_STATUS = "published"
+SLOT_BOOKING_TYPE = "packages"
 
 # Statuses that occupy a seat (vs. waitlist / terminal).
 OCCUPYING_STATUSES = (
@@ -113,7 +119,7 @@ class TrainerPortalService:
 
     @staticmethod
     def is_my_client(db: Session, *, tenant_id: str, trainer_id, client_id) -> bool:
-        """True when client_id is assigned to trainer_id (used by write guards later)."""
+        """True when client_id is assigned to trainer_id."""
         return (
             db.query(ClientTrainer.client_id)
             .filter(
@@ -124,6 +130,48 @@ class TrainerPortalService:
             .first()
             is not None
         )
+
+    @staticmethod
+    def get_tenant_client(db: Session, *, tenant_id: str, client_id) -> User:
+        """Load a client/member of this tenant, or 404. Used before booking for them."""
+        client = (
+            db.query(User)
+            .filter(
+                User.id == client_id,
+                User.tenant_id == tenant_id,
+                User.user_type.in_(CUSTOMER_TYPES),
+            )
+            .first()
+        )
+        if client is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Client not found in this gym.",
+            )
+        return client
+
+    @staticmethod
+    def assign_client(db: Session, *, tenant_id: str, trainer_id, client_id, created_by) -> bool:
+        """Assign a tenant client to this trainer (client_trainers). Idempotent.
+
+        Returns True when a new row was created, False when it already existed.
+        """
+        # Only real clients of this tenant can be assigned.
+        TrainerPortalService.get_tenant_client(db, tenant_id=tenant_id, client_id=client_id)
+        if TrainerPortalService.is_my_client(
+            db, tenant_id=tenant_id, trainer_id=trainer_id, client_id=client_id
+        ):
+            return False
+        db.add(
+            ClientTrainer(
+                tenant_id=tenant_id,
+                client_id=client_id,
+                trainer_id=trainer_id,
+                created_by=created_by,
+            )
+        )
+        db.commit()
+        return True
 
     # ------------------------------------------------------------------ slots
 
@@ -265,3 +313,94 @@ class TrainerPortalService:
             }
             for b, u in rows
         ]
+
+    @staticmethod
+    def assert_my_booking(db: Session, *, tenant_id: str, trainer_id, booking_id) -> ClassBooking:
+        """Load a booking in a slot the trainer teaches, or 404. Guards cancel-on-behalf."""
+        booking = (
+            db.query(ClassBooking)
+            .filter(ClassBooking.id == booking_id, ClassBooking.tenant_id == tenant_id)
+            .first()
+        )
+        if booking is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking not found.")
+        # Teaching the class the booking belongs to is what authorizes the trainer.
+        TrainerPortalService.assert_my_class(
+            db, tenant_id=tenant_id, trainer_id=trainer_id, class_id=booking.class_id
+        )
+        return booking
+
+    # ------------------------------------------------------------------ slot write
+
+    @staticmethod
+    def create_slot(
+        db: Session,
+        *,
+        tenant_id: str,
+        trainer: User,
+        program_id: int,
+        class_date: date,
+        start_time: time,
+        end_time: Optional[time] = None,
+        title: Optional[str] = None,
+        price=None,
+        max_bookings: int = 1,
+    ) -> GymClass:
+        """Create a personal (one-to-one by default) slot taught by this trainer.
+
+        Writes to the shared `classes` table the same way the staff backend does, then
+        invalidates the member-facing cache for the slot's location. Scoped so the slot
+        is always owned by the calling trainer and this tenant.
+        """
+        program = (
+            db.query(FitnessProgram)
+            .filter(FitnessProgram.id == program_id, FitnessProgram.tenant_id == tenant_id)
+            .first()
+        )
+        if program is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Training program not found in this gym.",
+            )
+        if end_time is not None and start_time is not None and end_time <= start_time:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="end_time must be after start_time.",
+            )
+        try:
+            cap = int(max_bookings)
+        except (TypeError, ValueError):
+            cap = 1
+        if cap < 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="max_bookings must be at least 1.",
+            )
+
+        gym_class = GymClass(
+            tenant_id=tenant_id,
+            training_programme_id=program.id,
+            title=(title or program.name or "Personal session"),
+            trainer_id=trainer.id,
+            trainer_ids=[trainer.id],
+            class_date=class_date,
+            start_time=start_time,
+            end_time=end_time,
+            max_bookings=cap,
+            max_waitings=0,
+            booking_counts=0,
+            booking_type=SLOT_BOOKING_TYPE,
+            price=price,
+            audience="everyone",
+            status=SLOT_STATUS,
+        )
+        db.add(gym_class)
+        db.commit()
+        db.refresh(gym_class)
+
+        # Refresh the member-facing calendar cache for this location.
+        try:
+            ClassesService.invalidate(tenant_id, program.location_id)
+        except Exception:
+            pass
+        return gym_class

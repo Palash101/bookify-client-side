@@ -17,14 +17,24 @@ from app.core.db.session import get_db
 from app.dependencies import get_current_trainer
 from app.models.user import User
 from app.schemas.trainer_portal import (
+    AssignClientResponse,
     ClientResponse,
     ClientsListResponse,
     RosterEntry,
     RosterResponse,
+    SlotCreateRequest,
+    SlotCreateResponse,
+    TrainerBookingRequest,
+    TrainerBookingResponse,
+    TrainerBookingResult,
+    TrainerCancelRequest,
+    TrainerCancelResponse,
+    TrainerCancelResult,
     TrainerSlotResponse,
     TrainerSlotsResponse,
 )
 from app.schemas.transactions import build_pagination
+from app.services.bookings_service import BookingsService
 from app.services.trainer_portal_service import TrainerPortalService
 
 router = APIRouter()
@@ -143,4 +153,141 @@ def slot_roster(
             for r in roster
         ],
         "count": len(roster),
+    }
+
+
+# --------------------------------------------------------------------- writes
+
+
+@router.post("/clients/{client_id}/assign", response_model=AssignClientResponse)
+def assign_client_to_self(
+    client_id: UUID,
+    current_user: User = Depends(get_current_trainer),
+    db: Session = Depends(get_db),
+):
+    """Assign a gym client to the calling trainer (idempotent)."""
+    created = TrainerPortalService.assign_client(
+        db,
+        tenant_id=current_user.tenant_id,
+        trainer_id=current_user.id,
+        client_id=client_id,
+        created_by=current_user.id,
+    )
+    return {
+        "success": True,
+        "message": "Client assigned" if created else "Client was already assigned to you",
+        "created": created,
+    }
+
+
+@router.post("/slots", response_model=SlotCreateResponse)
+def create_slot(
+    body: SlotCreateRequest,
+    current_user: User = Depends(get_current_trainer),
+    db: Session = Depends(get_db),
+):
+    """Create a personal slot taught by the calling trainer."""
+    gym_class = TrainerPortalService.create_slot(
+        db,
+        tenant_id=current_user.tenant_id,
+        trainer=current_user,
+        program_id=body.program_id,
+        class_date=body.class_date,
+        start_time=body.start_time,
+        end_time=body.end_time,
+        title=body.title,
+        price=body.price,
+        max_bookings=body.max_bookings,
+    )
+    return {
+        "success": True,
+        "message": "Slot created",
+        "data": TrainerSlotResponse(
+            id=gym_class.id,
+            title=gym_class.title,
+            class_date=gym_class.class_date,
+            start_time=gym_class.start_time,
+            end_time=gym_class.end_time,
+            booking_type=gym_class.booking_type,
+            price=gym_class.price,
+            status=gym_class.status,
+            capacity=TrainerPortalService._capacity(gym_class),
+            booked=0,
+            waiting=0,
+            fully_booked=False,
+        ),
+    }
+
+
+@router.post("/bookings", response_model=TrainerBookingResponse)
+def book_for_client(
+    body: TrainerBookingRequest,
+    current_user: User = Depends(get_current_trainer),
+    db: Session = Depends(get_db),
+):
+    """Book a client into a slot the trainer teaches (package payment only)."""
+    client = TrainerPortalService.get_tenant_client(
+        db, tenant_id=current_user.tenant_id, client_id=body.client_id
+    )
+    # The trainer may only book into their own slots.
+    TrainerPortalService.assert_my_class(
+        db, tenant_id=current_user.tenant_id, trainer_id=current_user.id, class_id=body.class_id
+    )
+    actor_note = f"Booked by trainer {current_user.id}"
+    notes = f"{actor_note} — {body.notes.strip()}" if body.notes and body.notes.strip() else actor_note
+
+    booking, _wallet_txn = BookingsService.create(
+        db,
+        current_user.tenant_id,
+        client,
+        body.class_id,
+        "package",
+        body.user_package_purchase_id,
+        body.seat_id,
+        notes,
+        on_behalf=True,
+    )
+    return {
+        "success": True,
+        "message": "Booking created",
+        "data": TrainerBookingResult(
+            booking_id=booking.id,
+            booking_ref=booking.booking_ref,
+            client_id=client.id,
+            status=booking.status.value if hasattr(booking.status, "value") else str(booking.status),
+            payment_mode=booking.payment_mode,
+            sessions_deducted=int(booking.sessions_deducted or 0),
+            waiting_position=booking.waiting_position,
+        ),
+    }
+
+
+@router.post("/bookings/{booking_id}/cancel", response_model=TrainerCancelResponse)
+def cancel_for_client(
+    booking_id: UUID,
+    body: TrainerCancelRequest,
+    current_user: User = Depends(get_current_trainer),
+    db: Session = Depends(get_db),
+):
+    """Cancel a booking in a slot the trainer teaches."""
+    booking = TrainerPortalService.assert_my_booking(
+        db, tenant_id=current_user.tenant_id, trainer_id=current_user.id, booking_id=booking_id
+    )
+    cancelled, promoted = BookingsService.cancel(
+        db,
+        current_user.tenant_id,
+        current_user,
+        booking.class_id,
+        booking_id,
+        body.reason,
+        on_behalf=True,
+    )
+    return {
+        "success": True,
+        "message": "Booking cancelled",
+        "data": TrainerCancelResult(
+            booking_id=cancelled.id,
+            status=cancelled.status.value if hasattr(cancelled.status, "value") else str(cancelled.status),
+            promoted_booking_id=(promoted.id if promoted is not None else None),
+        ),
     }

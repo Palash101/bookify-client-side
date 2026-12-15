@@ -84,3 +84,70 @@ class RosterResponse(BaseModel):
     class_id: UUID
     data: List[RosterEntry]
     count: int
+
+
+# --------------------------------------------------------------------- writes
+
+
+class AssignClientResponse(BaseModel):
+    success: bool = True
+    message: str = "Client assigned"
+    # True when newly assigned, False when it was already assigned (idempotent).
+    created: bool
+
+
+class TrainerBookingRequest(BaseModel):
+    client_id: UUID
+    class_id: UUID
+    # The client's package sale id (payment is package-only for trainer bookings).
+    user_package_purchase_id: UUID
+    seat_id: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class TrainerBookingResult(BaseModel):
+    booking_id: UUID
+    booking_ref: Optional[str] = None
+    client_id: UUID
+    status: str
+    payment_mode: Optional[str] = None
+    sessions_deducted: int = 0
+    waiting_position: Optional[int] = None
+
+
+class TrainerBookingResponse(BaseModel):
+    success: bool = True
+    message: str = "Booking created"
+    data: TrainerBookingResult
+
+
+class TrainerCancelRequest(BaseModel):
+    reason: Optional[str] = None
+
+
+class TrainerCancelResult(BaseModel):
+    booking_id: UUID
+    status: str
+    promoted_booking_id: Optional[UUID] = None
+
+
+class TrainerCancelResponse(BaseModel):
+    success: bool = True
+    message: str = "Booking cancelled"
+    data: TrainerCancelResult
+
+
+class SlotCreateRequest(BaseModel):
+    program_id: int
+    class_date: date
+    start_time: time
+    end_time: Optional[time] = None
+    title: Optional[str] = None
+    price: Optional[Decimal] = None
+    max_bookings: int = 1
+
+
+class SlotCreateResponse(BaseModel):
+    success: bool = True
+    message: str = "Slot created"
+    data: TrainerSlotResponse
