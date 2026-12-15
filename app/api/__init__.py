@@ -1,5 +1,5 @@
 from fastapi import APIRouter
-from app.api import auth, classes, class_bookings, packages, trainers, locations, fitness_programs, gym, wallet, website_config, events, badges, waiver
+from app.api import auth, classes, class_bookings, packages, trainers, trainer, locations, fitness_programs, gym, wallet, website_config, events, badges, waiver
 from app.payments import routes as payment_routes
 
 api_router = APIRouter()
@@ -12,6 +12,7 @@ api_router.include_router(packages.router, prefix="/packages", tags=["packages"]
 api_router.include_router(events.router, prefix="/events", tags=["events"])
 api_router.include_router(badges.router, prefix="", tags=["events"])
 api_router.include_router(trainers.router, prefix="/trainers", tags=["trainers"])
+api_router.include_router(trainer.router, prefix="/trainer", tags=["trainer-portal"])
 api_router.include_router(locations.router, prefix="/locations", tags=["locations"])
 api_router.include_router(
     fitness_programs.router,

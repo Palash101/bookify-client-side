@@ -1365,7 +1365,12 @@ class BookingsService:
         user_package_purchase_id: Optional[UUID],
         seat_id: Optional[str],
         cfg: Optional[GymConfigValue] = None,
+        on_behalf: bool = False,
     ) -> BookingValidationOutcome:
+        # on_behalf: a trainer/staff member is booking FOR this user (not the user
+        # themselves). It bypasses the app-only gates — private-program ("book at the
+        # front desk") and the can_book_online/assignment refusal — since those exist
+        # precisely to push these bookings to staff. Every other rule still applies.
         outcome = BookingValidationOutcome()
         pm = payment_mode
 
@@ -1445,7 +1450,8 @@ class BookingsService:
         outcome.set_check("class_active", True)
 
         # Private one-to-one programs are booked by the gym's staff, not in the app.
-        if _class_program_is_private(db, tenant_id, gym_class):
+        # A trainer booking on behalf IS that staff path, so it's allowed through.
+        if _class_program_is_private(db, tenant_id, gym_class) and not on_behalf:
             outcome.set_check(
                 "public_program",
                 False,
@@ -1470,7 +1476,9 @@ class BookingsService:
             return outcome
 
         # Trainer assignment / online booking switch (services/trainer_assignment_service.py).
-        refusal = booking_refusal(db, tenant_id, user, gym_class, config)
+        # Skipped for on-behalf bookings: staff/trainers may book regardless of the member's
+        # can_book_online flag or trainer assignment.
+        refusal = None if on_behalf else booking_refusal(db, tenant_id, user, gym_class, config)
         if refusal:
             outcome.set_check(refusal[0], False, message=refusal[1])
             _finalize_booking_validation(outcome, pm)
@@ -1852,7 +1860,11 @@ class BookingsService:
         notes: Optional[str],
         force_waiting: bool = False,
         gym_config: Optional[GymConfigValue] = None,
+        on_behalf: bool = False,
     ) -> Tuple[ClassBooking, Optional[UUID]]:
+        # `user` is always the person the booking is FOR (the booking owner). When a trainer
+        # books for a client, pass the client as `user` and on_behalf=True; authorization of
+        # the actor happens in the endpoint, and the actor is recorded in `notes`.
         # Lock the class, then the member, before validating: the capacity, seat and
         # "already booked" checks then see every booking committed before this one, and a
         # second request (member app or dashboard) waits instead of passing the same checks.
@@ -1867,6 +1879,7 @@ class BookingsService:
             user_package_purchase_id,
             seat_id,
             cfg=gym_config,
+            on_behalf=on_behalf,
         )
         if not outcome.ok or not outcome.gym_class or not outcome.proposed_status:
             msg = outcome.summary_message or "Booking validation failed"
@@ -2029,18 +2042,25 @@ class BookingsService:
         booking_id: UUID,
         reason: Optional[str],
         gym_config: Optional[GymConfigValue] = None,
+        on_behalf: bool = False,
     ) -> Tuple[ClassBooking, Optional[ClassBooking]]:
+        # on_behalf: a trainer/staff member cancels a booking that belongs to someone else.
+        # The owner filter is dropped (the caller must have authorized access to this booking
+        # by other means — e.g. it's in a slot they teach); `user` is then only the actor,
+        # recorded as cancelled_by_user_id. Refunds still key off the booking's own owner.
         # Class first, then the booking (same order as create and the dashboard): a cancel
         # that commits while we wait is seen below, so it is not cancelled or refunded twice.
         _lock_class(db, class_id)
+        booking_filters = [
+            ClassBooking.id == booking_id,
+            ClassBooking.class_id == class_id,
+            ClassBooking.tenant_id == tenant_id,
+        ]
+        if not on_behalf:
+            booking_filters.append(ClassBooking.user_id == user.id)
         booking = (
             db.query(ClassBooking)
-            .filter(
-                ClassBooking.id == booking_id,
-                ClassBooking.class_id == class_id,
-                ClassBooking.tenant_id == tenant_id,
-                ClassBooking.user_id == user.id,
-            )
+            .filter(*booking_filters)
             .with_for_update()
             .populate_existing()
             .first()
@@ -2113,7 +2133,7 @@ class BookingsService:
             package_sale = _resolve_package_sale(
                 db,
                 tenant_id,
-                user.id,
+                booking.user_id,
                 booking.user_package_purchase_id,
                 require_succeeded=False,
             )
