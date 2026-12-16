@@ -18,6 +18,8 @@ from app.dependencies import get_current_trainer
 from app.models.user import User
 from app.schemas.trainer_portal import (
     AssignClientResponse,
+    ClientPackageResponse,
+    ClientPackagesListResponse,
     ClientResponse,
     ClientsListResponse,
     RosterEntry,
@@ -41,12 +43,34 @@ from app.services.trainer_portal_service import TrainerPortalService
 router = APIRouter()
 
 
+def _client_response(client: User, extra: dict) -> ClientResponse:
+    """Build a ClientResponse from the User row plus enrichment (type, onboarding)."""
+    return ClientResponse(
+        id=client.id,
+        first_name=client.first_name,
+        last_name=client.last_name,
+        email=client.email,
+        phone=client.phone,
+        avatar=client.avatar,
+        gender=(client.gender.value if hasattr(client.gender, "value") else client.gender),
+        can_book_online=client.can_book_online,
+        joined_date=(client.created_at.date() if client.created_at is not None else None),
+        client_type=extra.get("client_type"),
+        has_waiver=bool(extra.get("has_waiver")),
+        has_joining_fee=bool(extra.get("has_joining_fee")),
+    )
+
+
 @router.get("/clients", response_model=ClientsListResponse)
 def list_clients(
     scope: str = Query("all", description="all = every client in the gym; mine = assigned to me"),
     search: Optional[str] = Query(None, description="Search by name or email"),
     sort_by: Optional[str] = Query(None, description="Sort by: name (default), created_at"),
     sort_order: str = Query("asc", description="asc or desc"),
+    has_waiver: Optional[bool] = Query(None, description="Filter by waiver signed (true/false)"),
+    has_joining_fee: Optional[bool] = Query(
+        None, description="Filter by joining fee settled — paid or waived (true/false)"
+    ),
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
     current_user: User = Depends(get_current_trainer),
@@ -54,32 +78,31 @@ def list_clients(
 ):
     """List the gym's clients, or just the ones assigned to the calling trainer."""
     normalized_scope = "mine" if str(scope).strip().lower() == "mine" else "all"
+    common = dict(
+        search=search,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        has_waiver=has_waiver,
+        has_joining_fee=has_joining_fee,
+        page=page,
+        limit=limit,
+    )
     if normalized_scope == "mine":
         clients, total = TrainerPortalService.list_my_clients(
-            db,
-            tenant_id=current_user.tenant_id,
-            trainer_id=current_user.id,
-            search=search,
-            sort_by=sort_by,
-            sort_order=sort_order,
-            page=page,
-            limit=limit,
+            db, tenant_id=current_user.tenant_id, trainer_id=current_user.id, **common
         )
     else:
         clients, total = TrainerPortalService.list_clients(
-            db,
-            tenant_id=current_user.tenant_id,
-            search=search,
-            sort_by=sort_by,
-            sort_order=sort_order,
-            page=page,
-            limit=limit,
+            db, tenant_id=current_user.tenant_id, **common
         )
+    enrichment = TrainerPortalService.enrich_clients(
+        db, tenant_id=current_user.tenant_id, users=clients
+    )
     return {
         "success": True,
         "message": "Clients fetched successfully",
         "scope": normalized_scope,
-        "data": [ClientResponse.model_validate(c) for c in clients],
+        "data": [_client_response(c, enrichment.get(c.id, {})) for c in clients],
         "count": len(clients),
         "pagination": build_pagination(page, limit, total),
     }
@@ -89,6 +112,7 @@ def list_clients(
 def my_calendar(
     from_date: Optional[str] = Query(None, alias="from", description="YYYY-MM-DD (inclusive)"),
     to_date: Optional[str] = Query(None, alias="to", description="YYYY-MM-DD (inclusive)"),
+    location_id: Optional[UUID] = Query(None, description="Only slots at this location"),
     current_user: User = Depends(get_current_trainer),
     db: Session = Depends(get_db),
 ):
@@ -114,6 +138,7 @@ def my_calendar(
         trainer_id=current_user.id,
         start_date=_parse(from_date),
         end_date=_parse(to_date),
+        location_id=location_id,
     )
     return {
         "success": True,
@@ -154,6 +179,31 @@ def slot_roster(
             for r in roster
         ],
         "count": len(roster),
+    }
+
+
+@router.get("/clients/{client_id}/packages", response_model=ClientPackagesListResponse)
+def client_packages(
+    client_id: UUID,
+    current_user: User = Depends(get_current_trainer),
+    db: Session = Depends(get_db),
+):
+    """A client's active packages the trainer can spend when booking for them.
+
+    Each entry's id is the user_package_purchase_id the booking endpoint needs.
+    """
+    client = TrainerPortalService.get_tenant_client(
+        db, tenant_id=current_user.tenant_id, client_id=client_id
+    )
+    packages = TrainerPortalService.list_client_packages(
+        db, tenant_id=current_user.tenant_id, client=client
+    )
+    return {
+        "success": True,
+        "message": "Packages fetched successfully",
+        "client_id": client_id,
+        "data": [ClientPackageResponse(**p) for p in packages],
+        "count": len(packages),
     }
 
 
@@ -212,6 +262,8 @@ def create_slot(
             booking_type=gym_class.booking_type,
             price=gym_class.price,
             status=gym_class.status,
+            audience=gym_class.audience,
+            program_id=gym_class.training_programme_id,
             capacity=TrainerPortalService._capacity(gym_class),
             booked=0,
             waiting=0,
