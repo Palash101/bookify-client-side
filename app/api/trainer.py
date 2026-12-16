@@ -37,7 +37,9 @@ from app.schemas.trainer_portal import (
 )
 from app.schemas.transactions import build_pagination
 from app.api.class_bookings import _persist_booking_write
+from app.services import gym_user_type_service
 from app.services.bookings_service import BookingsService
+from app.services.gym_config_service import GymConfigService
 from app.services.trainer_portal_service import TrainerPortalService
 
 router = APIRouter()
@@ -55,7 +57,7 @@ def _client_response(client: User, extra: dict) -> ClientResponse:
         gender=(client.gender.value if hasattr(client.gender, "value") else client.gender),
         can_book_online=client.can_book_online,
         joined_date=(client.created_at.date() if client.created_at is not None else None),
-        client_type=extra.get("client_type"),
+        gym_user_type=extra.get("gym_user_type"),
         has_waiver=bool(extra.get("has_waiver")),
         has_joining_fee=bool(extra.get("has_joining_fee")),
     )
@@ -98,6 +100,15 @@ def list_clients(
     enrichment = TrainerPortalService.enrich_clients(
         db, tenant_id=current_user.tenant_id, users=clients
     )
+    # Gym user type (Private/Semi-private) — only when the gym has client types enabled.
+    cfg = GymConfigService.get_gym_config(db, str(current_user.tenant_id))
+    types = gym_user_type_service.gym_user_types(
+        db, str(current_user.tenant_id), [c.id for c in clients], cfg
+    )
+    for c in clients:
+        t = types.get(str(c.id))
+        if t:
+            enrichment.setdefault(c.id, {})["gym_user_type"] = t
     return {
         "success": True,
         "message": "Clients fetched successfully",

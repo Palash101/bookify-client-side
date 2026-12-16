@@ -226,11 +226,11 @@ class TrainerPortalService:
 
     @staticmethod
     def enrich_clients(db: Session, *, tenant_id: str, users: List[User]) -> dict:
-        """Batch-load onboarding/type info for a page of clients (no N+1).
+        """Batch-load onboarding info for a page of clients (no N+1).
 
-        Returns {user_id: {"has_waiver", "has_joining_fee", "client_type"}}.
-        client_type is the session_type of the client's most recent package
-        (best effort; may be None when they have no package yet).
+        Returns {user_id: {"has_waiver", "has_joining_fee"}}. The client's gym
+        user type (Private/Semi-private) is loaded separately via
+        gym_user_type_service and only when the gym has client types enabled.
         """
         ids = [u.id for u in users]
         if not ids:
@@ -256,23 +256,10 @@ class TrainerPortalService:
             .all()
         }
 
-        # Most recent package per client → its session_type (the "client type").
-        type_map: dict = {}
-        rows = (
-            db.query(UserPackage.user_id, UserPackage.session_type)
-            .filter(UserPackage.user_id.in_(ids))
-            .order_by(UserPackage.user_id, UserPackage.created_at.desc())
-            .all()
-        )
-        for uid, session_type in rows:
-            if uid not in type_map and session_type:
-                type_map[uid] = session_type
-
         return {
             u.id: {
                 "has_waiver": u.id in waiver_ids,
                 "has_joining_fee": u.id in fee_ids,
-                "client_type": type_map.get(u.id),
             }
             for u in users
         }
