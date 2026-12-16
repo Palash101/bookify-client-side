@@ -18,7 +18,7 @@ from app.schemas.transactions import PaginationMeta
 class ClientResponse(BaseModel):
     """A gym client/member as a trainer sees them (contact details included).
 
-    joined_date / client_type / has_waiver / has_joining_fee are enriched by the
+    joined_date / gym_user_type / has_waiver / has_joining_fee are enriched by the
     clients list; on the roster they fall back to their defaults.
     """
 
@@ -32,8 +32,9 @@ class ClientResponse(BaseModel):
     can_book_online: Optional[bool] = None
     # When the client joined the gym (users.created_at).
     joined_date: Optional[date] = None
-    # Best-effort: session_type of the client's most recent package.
-    client_type: Optional[str] = None
+    # The client's gym user type ({"id", "name"}), set by staff in the admin.
+    # Only present when the gym has client types enabled (gym_config.client_types).
+    gym_user_type: Optional[dict[str, str]] = None
     # Whether the client has a waiver signature / a settled joining fee.
     has_waiver: bool = False
     has_joining_fee: bool = False

@@ -49,6 +49,33 @@ def gym_user_type(db: Session, tenant_id: str, user_id, cfg: Any) -> Optional[di
     return {"id": str(row.id), "name": row.name} if row else None
 
 
+_TYPES_OF_USERS = text(
+    """
+    SELECT u.id AS user_id, t.id, t.name
+    FROM users u
+    JOIN gym_user_types t ON t.id = u.gym_user_type_id
+    WHERE u.id = ANY(CAST(:user_ids AS uuid[])) AND t.tenant_id = :tenant_id
+    """
+)
+
+
+def gym_user_types(db: Session, tenant_id: str, user_ids: Iterable, cfg: Any) -> Dict[str, dict]:
+    """``{user_id (str): {"id", "name"}}`` of each member's type. Users without a type are
+    left out. Empty while client types are switched off, or on a tenant database without
+    client types yet. Batched for a page of users (no N+1)."""
+    ids = [str(i) for i in user_ids if i is not None]
+    if not ids or not client_types_enabled(cfg):
+        return {}
+    try:
+        # A savepoint, so a database without the table/column doesn't spoil the session.
+        with db.begin_nested():
+            rows = db.execute(_TYPES_OF_USERS, {"tenant_id": str(tenant_id), "user_ids": ids}).all()
+    except SQLAlchemyError:
+        log.warning("gym user types unavailable for tenant %s", tenant_id, exc_info=True)
+        return {}
+    return {str(r.user_id): {"id": str(r.id), "name": r.name} for r in rows}
+
+
 _TYPES_OF_PACKAGES = text(
     """
     SELECT p.id AS package_id, t.id, t.name
