@@ -32,6 +32,8 @@ JOINING_FEE_SETTLED = ("paid", "waived")
 # A trainer-created slot is a published, package-payable, one-to-one class by default.
 SLOT_STATUS = "published"
 SLOT_BOOKING_TYPE = "packages"
+# classes.gender is a NOT NULL enum (gender_enum); "mixed" = open to everyone.
+SLOT_GENDER = "mixed"
 
 # Statuses that occupy a seat (vs. waitlist / terminal).
 OCCUPYING_STATUSES = (
@@ -521,7 +523,14 @@ class TrainerPortalService:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Training program not found in this gym.",
             )
-        if end_time is not None and start_time is not None and end_time <= start_time:
+        # The shared `classes` table requires end_time (NOT NULL) and enforces
+        # end_time > start_time with a CHECK constraint.
+        if end_time is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="end_time is required.",
+            )
+        if start_time is not None and end_time <= start_time:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="end_time must be after start_time.",
@@ -547,7 +556,12 @@ class TrainerPortalService:
             end_time=end_time,
             max_bookings=cap,
             max_waitings=0,
+            # These columns are NOT NULL in the shared `classes` table and have no
+            # DB-side default (the staff backend fills them from its own model's
+            # Python defaults), so set them explicitly or the INSERT fails.
             booking_counts=0,
+            attendance_count=0,
+            gender=SLOT_GENDER,
             booking_type=SLOT_BOOKING_TYPE,
             price=price,
             audience="everyone",
