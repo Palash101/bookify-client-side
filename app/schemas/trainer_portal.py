@@ -5,7 +5,7 @@ client roster of a slot. All scoped to the authenticated trainer's tenant.
 """
 from __future__ import annotations
 
-from datetime import date, time
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import List, Optional
 from uuid import UUID
@@ -16,7 +16,11 @@ from app.schemas.transactions import PaginationMeta
 
 
 class ClientResponse(BaseModel):
-    """A gym client/member as a trainer sees them (contact details included)."""
+    """A gym client/member as a trainer sees them (contact details included).
+
+    joined_date / client_type / has_waiver / has_joining_fee are enriched by the
+    clients list; on the roster they fall back to their defaults.
+    """
 
     id: UUID
     first_name: Optional[str] = None
@@ -26,6 +30,13 @@ class ClientResponse(BaseModel):
     avatar: Optional[str] = None
     gender: Optional[str] = None
     can_book_online: Optional[bool] = None
+    # When the client joined the gym (users.created_at).
+    joined_date: Optional[date] = None
+    # Best-effort: session_type of the client's most recent package.
+    client_type: Optional[str] = None
+    # Whether the client has a waiver signature / a settled joining fee.
+    has_waiver: bool = False
+    has_joining_fee: bool = False
 
     class Config:
         from_attributes = True
@@ -52,6 +63,12 @@ class TrainerSlotResponse(BaseModel):
     booking_type: Optional[str] = None
     price: Optional[Decimal] = None
     status: Optional[str] = None
+    audience: Optional[str] = None
+    # Program/location of the slot (so the app can scope + tell private from semi).
+    location_id: Optional[UUID] = None
+    program_id: Optional[int] = None
+    program_name: Optional[str] = None
+    training_mode: Optional[str] = None
     # Live counts (not the denormalized columns).
     capacity: Optional[int] = None  # None => unlimited
     booked: int = 0
@@ -63,6 +80,29 @@ class TrainerSlotsResponse(BaseModel):
     success: bool = True
     message: str = "Slots fetched successfully"
     data: List[TrainerSlotResponse]
+    count: int
+
+
+class ClientPackageResponse(BaseModel):
+    """One of a client's packages the trainer can spend when booking for them.
+
+    `id` is the user_package_purchase_id the booking endpoint expects.
+    """
+
+    id: UUID
+    package_name: Optional[str] = None
+    session_type: Optional[str] = None
+    is_unlimited: bool = False
+    sessions_remaining: Optional[int] = None
+    total_sessions: Optional[int] = None
+    expire_at: Optional[datetime] = None
+
+
+class ClientPackagesListResponse(BaseModel):
+    success: bool = True
+    message: str = "Packages fetched successfully"
+    client_id: UUID
+    data: List[ClientPackageResponse]
     count: int
 
 

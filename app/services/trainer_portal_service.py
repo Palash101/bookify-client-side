@@ -11,16 +11,23 @@ from datetime import date, time
 from typing import List, Optional, Tuple
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, or_
+from sqlalchemy import and_, exists, func, or_
 from sqlalchemy.orm import Session
 
 from app.models.class_booking import ClassBooking, ClassBookingStatus
 from app.models.client_trainer import ClientTrainer
 from app.models.fitness_program import FitnessProgram
 from app.models.gym_class import GymClass
+from app.models.onboarding import ClientJoiningFee, WaiverSignature
+from app.models.package import Package
+from app.models.package_pricing import PackagePricing
 from app.models.user import User
+from app.models.user_package import UserPackage
 from app.services.classes_service.classes_service import ClassesService
 from app.services.trainer_assignment_service import CUSTOMER_TYPES
+
+# A joining fee counts as settled when it is paid or explicitly waived.
+JOINING_FEE_SETTLED = ("paid", "waived")
 
 # A trainer-created slot is a published, package-payable, one-to-one class by default.
 SLOT_STATUS = "published"
@@ -62,6 +69,32 @@ def _ordered(query, sort_by: Optional[str], sort_order: str):
     return query.order_by(direction, User.last_name)
 
 
+def _onboarding_filters(query, *, tenant_id: str, has_waiver, has_joining_fee):
+    """Filter by whether the client has a waiver / a settled joining fee.
+
+    Each is an EXISTS subquery correlated to the outer User row, so it works with
+    pagination. None means "don't filter on this".
+    """
+    if has_waiver is not None:
+        sub = exists().where(
+            and_(
+                WaiverSignature.user_id == User.id,
+                WaiverSignature.tenant_id == tenant_id,
+            )
+        )
+        query = query.filter(sub if has_waiver else ~sub)
+    if has_joining_fee is not None:
+        sub = exists().where(
+            and_(
+                ClientJoiningFee.user_id == User.id,
+                ClientJoiningFee.tenant_id == tenant_id,
+                ClientJoiningFee.status.in_(JOINING_FEE_SETTLED),
+            )
+        )
+        query = query.filter(sub if has_joining_fee else ~sub)
+    return query
+
+
 class TrainerPortalService:
     # ------------------------------------------------------------------ clients
 
@@ -73,6 +106,8 @@ class TrainerPortalService:
         search: Optional[str] = None,
         sort_by: Optional[str] = None,
         sort_order: str = "asc",
+        has_waiver: Optional[bool] = None,
+        has_joining_fee: Optional[bool] = None,
         page: int = 1,
         limit: int = 20,
     ) -> Tuple[List[User], int]:
@@ -83,6 +118,12 @@ class TrainerPortalService:
         )
         query = _active_filter(query)
         query = _name_search(query, search)
+        query = _onboarding_filters(
+            query,
+            tenant_id=tenant_id,
+            has_waiver=has_waiver,
+            has_joining_fee=has_joining_fee,
+        )
         total = query.count()
         query = _ordered(query, sort_by, sort_order)
         offset = (page - 1) * limit
@@ -97,6 +138,8 @@ class TrainerPortalService:
         search: Optional[str] = None,
         sort_by: Optional[str] = None,
         sort_order: str = "asc",
+        has_waiver: Optional[bool] = None,
+        has_joining_fee: Optional[bool] = None,
         page: int = 1,
         limit: int = 20,
     ) -> Tuple[List[User], int]:
@@ -112,6 +155,12 @@ class TrainerPortalService:
         )
         query = _active_filter(query)
         query = _name_search(query, search)
+        query = _onboarding_filters(
+            query,
+            tenant_id=tenant_id,
+            has_waiver=has_waiver,
+            has_joining_fee=has_joining_fee,
+        )
         total = query.count()
         query = _ordered(query, sort_by, sort_order)
         offset = (page - 1) * limit
@@ -173,6 +222,108 @@ class TrainerPortalService:
         db.commit()
         return True
 
+    # ------------------------------------------------------- client enrichment
+
+    @staticmethod
+    def enrich_clients(db: Session, *, tenant_id: str, users: List[User]) -> dict:
+        """Batch-load onboarding/type info for a page of clients (no N+1).
+
+        Returns {user_id: {"has_waiver", "has_joining_fee", "client_type"}}.
+        client_type is the session_type of the client's most recent package
+        (best effort; may be None when they have no package yet).
+        """
+        ids = [u.id for u in users]
+        if not ids:
+            return {}
+
+        waiver_ids = {
+            r[0]
+            for r in db.query(WaiverSignature.user_id)
+            .filter(
+                WaiverSignature.tenant_id == tenant_id,
+                WaiverSignature.user_id.in_(ids),
+            )
+            .all()
+        }
+        fee_ids = {
+            r[0]
+            for r in db.query(ClientJoiningFee.user_id)
+            .filter(
+                ClientJoiningFee.tenant_id == tenant_id,
+                ClientJoiningFee.user_id.in_(ids),
+                ClientJoiningFee.status.in_(JOINING_FEE_SETTLED),
+            )
+            .all()
+        }
+
+        # Most recent package per client → its session_type (the "client type").
+        type_map: dict = {}
+        rows = (
+            db.query(UserPackage.user_id, UserPackage.session_type)
+            .filter(UserPackage.user_id.in_(ids))
+            .order_by(UserPackage.user_id, UserPackage.created_at.desc())
+            .all()
+        )
+        for uid, session_type in rows:
+            if uid not in type_map and session_type:
+                type_map[uid] = session_type
+
+        return {
+            u.id: {
+                "has_waiver": u.id in waiver_ids,
+                "has_joining_fee": u.id in fee_ids,
+                "client_type": type_map.get(u.id),
+            }
+            for u in users
+        }
+
+    # ------------------------------------------------------- client packages
+
+    @staticmethod
+    def list_client_packages(db: Session, *, tenant_id: str, client: User) -> List[dict]:
+        """Active, bookable packages a trainer can spend when booking for a client.
+
+        `client` must already be tenant-verified (get_tenant_client). Each entry's
+        `id` is the user_package_purchase_id the booking endpoint expects. Expired
+        or exhausted (and non-unlimited) packages are left out.
+        """
+        today = date.today()
+        rows = (
+            db.query(UserPackage, Package, PackagePricing)
+            .join(Package, Package.id == UserPackage.package_id)
+            .outerjoin(PackagePricing, PackagePricing.id == UserPackage.pricing_id)
+            .filter(
+                UserPackage.user_id == client.id,
+                Package.tenant_id == tenant_id,
+            )
+            .order_by(UserPackage.created_at.desc())
+            .all()
+        )
+        out: List[dict] = []
+        for up, package, pricing in rows:
+            is_unlimited = bool(pricing.is_unlimited) if pricing is not None and pricing.is_unlimited is not None else False
+            remaining = (
+                int(up.session_count) if up.session_count is not None else None
+            )
+            expired = up.expire_at is not None and up.expire_at.date() < today
+            # Keep only packages the trainer could actually spend now.
+            if expired:
+                continue
+            if not is_unlimited and remaining is not None and remaining <= 0:
+                continue
+            out.append(
+                {
+                    "id": up.id,
+                    "package_name": package.name,
+                    "session_type": up.session_type or (pricing.session_type if pricing else None),
+                    "is_unlimited": is_unlimited,
+                    "sessions_remaining": None if is_unlimited else remaining,
+                    "total_sessions": int(up.total_session) if up.total_session is not None else None,
+                    "expire_at": up.expire_at,
+                }
+            )
+        return out
+
     # ------------------------------------------------------------------ slots
 
     @staticmethod
@@ -222,26 +373,42 @@ class TrainerPortalService:
         trainer_id,
         start_date: Optional[date] = None,
         end_date: Optional[date] = None,
+        location_id=None,
     ) -> List[dict]:
-        """The trainer's own classes in a date range, with live occupancy."""
-        query = db.query(GymClass).filter(
-            GymClass.tenant_id == tenant_id,
-            or_(
-                GymClass.trainer_id == trainer_id,
-                GymClass.trainer_ids.any(trainer_id),
-            ),
+        """The trainer's own classes in a date range, with live occupancy and the
+        slot's program/location (so the app can scope by location/program and tell
+        private from semi-private)."""
+        # Left-join the program so a slot with a missing/legacy program still shows.
+        query = (
+            db.query(GymClass, FitnessProgram)
+            .outerjoin(
+                FitnessProgram,
+                and_(
+                    FitnessProgram.id == GymClass.training_programme_id,
+                    FitnessProgram.tenant_id == tenant_id,
+                ),
+            )
+            .filter(
+                GymClass.tenant_id == tenant_id,
+                or_(
+                    GymClass.trainer_id == trainer_id,
+                    GymClass.trainer_ids.any(trainer_id),
+                ),
+            )
         )
+        if location_id is not None:
+            query = query.filter(FitnessProgram.location_id == location_id)
         if start_date is not None:
             query = query.filter(GymClass.class_date >= start_date)
         if end_date is not None:
             query = query.filter(GymClass.class_date <= end_date)
-        classes = query.order_by(GymClass.class_date, GymClass.start_time).all()
+        rows = query.order_by(GymClass.class_date, GymClass.start_time).all()
 
         counts = TrainerPortalService._occupancy(
-            db, tenant_id=tenant_id, class_ids=[c.id for c in classes]
+            db, tenant_id=tenant_id, class_ids=[c.id for c, _ in rows]
         )
         out: List[dict] = []
-        for c in classes:
+        for c, program in rows:
             booked, waiting = counts.get(c.id, (0, 0))
             capacity = TrainerPortalService._capacity(c)
             out.append(
@@ -254,6 +421,11 @@ class TrainerPortalService:
                     "booking_type": c.booking_type,
                     "price": c.price,
                     "status": c.status,
+                    "audience": c.audience,
+                    "location_id": (program.location_id if program is not None else None),
+                    "program_id": (program.id if program is not None else None),
+                    "program_name": (program.name if program is not None else None),
+                    "training_mode": (program.training_mode if program is not None else None),
                     "capacity": capacity,
                     "booked": booked,
                     "waiting": waiting,
