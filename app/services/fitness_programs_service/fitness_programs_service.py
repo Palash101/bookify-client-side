@@ -40,20 +40,36 @@ class FitnessProgramsService:
         }
 
     @staticmethod
-    def cache_key(tenant_id: str, location_id: Optional[uuid.UUID] = None) -> str:
-        """``t:ORG-110:program:<location>`` — that location's active programs."""
-        return tenant_key(tenant_id, "program", location_id or "all")
+    def cache_key(
+        tenant_id: str,
+        location_id: Optional[uuid.UUID] = None,
+        include_private: bool = False,
+    ) -> str:
+        """``t:ORG-110:program:<location>`` — that location's active programs.
+
+        The private-inclusive list (trainer-facing) is cached under a separate
+        key so it never leaks into the member-facing list.
+        """
+        scope = "program-all" if include_private else "program"
+        return tenant_key(tenant_id, scope, location_id or "all")
 
     @staticmethod
     def invalidate(tenant_id: str, location_id: Optional[uuid.UUID] = None) -> int:
-        """Drop the cached list after a program write."""
-        return cache.delete(FitnessProgramsService.cache_key(tenant_id, location_id))
+        """Drop both cached lists (member and trainer) after a program write."""
+        deleted = cache.delete(
+            FitnessProgramsService.cache_key(tenant_id, location_id, include_private=False)
+        )
+        deleted += cache.delete(
+            FitnessProgramsService.cache_key(tenant_id, location_id, include_private=True)
+        )
+        return deleted
 
     @staticmethod
     def get_active_programs(
         db: Session,
         tenant_id: str,
         location_id: Optional[uuid.UUID] = None,
+        include_private: bool = False,
     ) -> List[FitnessProgramResponse]:
         """
         Every active program for a tenant (optionally one location), in display
@@ -63,14 +79,19 @@ class FitnessProgramsService:
         wherever programs are needed. Concurrent misses each run the query --
         it is a cheap indexed lookup, and a fill lock would block the event
         loop for longer than the query itself takes.
+
+        Private (staff/trainer-booked one-to-one) programs are excluded from the
+        member-facing list; pass ``include_private=True`` (trainer-facing) to
+        keep them. The two lists are cached under separate keys.
         """
 
         def loader() -> list[dict]:
             query = db.query(FitnessProgram).filter(
                 FitnessProgram.tenant_id == tenant_id,
                 FitnessProgram.is_active.is_(True),
-                FitnessProgram.is_private.isnot(True),  # staff-booked one-to-one
             )
+            if not include_private:
+                query = query.filter(FitnessProgram.is_private.isnot(True))
             if location_id:
                 query = query.filter(FitnessProgram.location_id == location_id)
             rows = query.order_by(
@@ -79,7 +100,7 @@ class FitnessProgramsService:
             return [FitnessProgramResponse.model_validate(r).model_dump() for r in rows]
 
         payload = cache.get_or_set(
-            FitnessProgramsService.cache_key(tenant_id, location_id),
+            FitnessProgramsService.cache_key(tenant_id, location_id, include_private),
             loader,
             ttl=CACHE_TTL,
         )
@@ -94,6 +115,7 @@ class FitnessProgramsService:
         sort_by: Optional[str] = None,
         sort_order: str = "asc",
         only_active: bool = True,
+        include_private: bool = False,
         page: int = 1,
         limit: int = 20,
     ) -> tuple[List[FitnessProgramResponse], int]:
@@ -102,19 +124,21 @@ class FitnessProgramsService:
 
         A plain request is paginated out of the cached active list. Anything
         searched or sorted goes to the database, so those one-off queries never
-        pollute the cache.
+        pollute the cache. Private (staff/trainer-booked one-to-one) programs are
+        excluded unless ``include_private=True`` (trainer-facing).
         """
         if not search and sort_by is None and only_active:
             rows = FitnessProgramsService.get_active_programs(
-                db, tenant_id, location_id
+                db, tenant_id, location_id, include_private=include_private
             )
             offset = (page - 1) * limit
             return rows[offset : offset + limit], len(rows)
 
         query = db.query(FitnessProgram).filter(
             FitnessProgram.tenant_id == tenant_id,
-            FitnessProgram.is_private.isnot(True),  # staff-booked one-to-one
         )
+        if not include_private:
+            query = query.filter(FitnessProgram.is_private.isnot(True))  # staff-booked one-to-one
 
         if only_active:
             query = query.filter(FitnessProgram.is_active.is_(True))
