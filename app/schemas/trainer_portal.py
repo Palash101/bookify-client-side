@@ -192,3 +192,42 @@ class SlotCreateResponse(BaseModel):
     success: bool = True
     message: str = "Slot created"
     data: TrainerSlotResponse
+
+
+class PayrollLineResponse(BaseModel):
+    """One amount behind a pay period (e.g. a class taught), with its rate/qty."""
+
+    work_date: Optional[date] = None
+    line_type: str
+    description: str
+    class_id: Optional[UUID] = None
+    quantity: Decimal
+    rate: Decimal
+    amount: Decimal
+
+    class Config:
+        from_attributes = True
+
+
+class PayrollPeriodResponse(BaseModel):
+    """A trainer's pay for one period (an approved/paid payroll run)."""
+
+    run_id: UUID
+    period_start: date
+    period_end: date
+    run_status: str  # approved | paid
+    item_status: str  # unpaid | paid
+    currency: Optional[str] = None
+    earnings: Decimal
+    adjustments: Decimal
+    total: Decimal
+    paid_at: Optional[datetime] = None
+    lines: List[PayrollLineResponse] = []
+
+
+class PayrollListResponse(BaseModel):
+    success: bool = True
+    message: str = "Payroll fetched successfully"
+    currency: Optional[str] = None
+    data: List[PayrollPeriodResponse]
+    count: int
