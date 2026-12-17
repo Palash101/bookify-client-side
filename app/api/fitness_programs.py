@@ -27,6 +27,11 @@ def get_training_programs_for_location(
     sort_order: str = Query(
         "asc", description="Sort direction: asc or desc"
     ),
+    include_private: bool = Query(
+        False,
+        description="Include private (staff/trainer-booked one-to-one) programs. "
+        "Trainer-facing; members get the filtered list.",
+    ),
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
     tenant_id: str = Depends(get_current_tenant_id),
@@ -44,6 +49,7 @@ def get_training_programs_for_location(
         sort_by=sort_by,
         sort_order=sort_order,
         only_active=True,
+        include_private=include_private,
         page=page,
         limit=limit,
     )

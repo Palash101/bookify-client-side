@@ -20,6 +20,7 @@ from app.models.fitness_program import FitnessProgram
 from app.models.gym_class import GymClass
 from app.models.onboarding import ClientJoiningFee, WaiverSignature
 from app.models.package import Package
+from app.models.payroll import PayrollItem, PayrollRun, TRAINER_VISIBLE_RUN_STATUSES
 from app.models.package_pricing import PackagePricing
 from app.models.user import User
 from app.models.user_package import UserPackage
@@ -577,3 +578,25 @@ class TrainerPortalService:
         except Exception:
             pass
         return gym_class
+
+    # ------------------------------------------------------------------ payroll
+
+    @staticmethod
+    def list_payroll(db: Session, *, tenant_id: str, trainer_id) -> List["PayrollItem"]:
+        """A trainer's own pay, one PayrollItem per approved/paid run, newest first.
+
+        Scoped to the trainer (user_id) and tenant. Draft runs are never returned
+        — their numbers can still change — so a trainer only sees finalized pay.
+        Each item carries its run (period/status/currency) and its line breakdown.
+        """
+        return (
+            db.query(PayrollItem)
+            .join(PayrollRun, PayrollRun.id == PayrollItem.run_id)
+            .filter(
+                PayrollItem.tenant_id == tenant_id,
+                PayrollItem.user_id == trainer_id,
+                PayrollRun.status.in_(TRAINER_VISIBLE_RUN_STATUSES),
+            )
+            .order_by(PayrollRun.period_end.desc(), PayrollRun.period_start.desc())
+            .all()
+        )

@@ -22,6 +22,9 @@ from app.schemas.trainer_portal import (
     ClientPackagesListResponse,
     ClientResponse,
     ClientsListResponse,
+    PayrollLineResponse,
+    PayrollListResponse,
+    PayrollPeriodResponse,
     RosterEntry,
     RosterResponse,
     SlotCreateRequest,
@@ -215,6 +218,46 @@ def client_packages(
         "client_id": client_id,
         "data": [ClientPackageResponse(**p) for p in packages],
         "count": len(packages),
+    }
+
+
+@router.get("/payroll", response_model=PayrollListResponse)
+def my_payroll(
+    current_user: User = Depends(get_current_trainer),
+    db: Session = Depends(get_db),
+):
+    """The calling trainer's own pay, one entry per approved/paid period.
+
+    Draft (still-calculating) periods are not shown. Each period carries its
+    totals and the line breakdown behind them.
+    """
+    items = TrainerPortalService.list_payroll(
+        db, tenant_id=current_user.tenant_id, trainer_id=current_user.id
+    )
+    periods = [
+        PayrollPeriodResponse(
+            run_id=it.run_id,
+            period_start=it.run.period_start,
+            period_end=it.run.period_end,
+            run_status=it.run.status,
+            item_status=it.status,
+            currency=it.run.currency,
+            earnings=it.earnings,
+            adjustments=it.adjustments,
+            total=it.total,
+            paid_at=it.paid_at,
+            lines=[
+                PayrollLineResponse.model_validate(ln) for ln in (it.lines or [])
+            ],
+        )
+        for it in items
+    ]
+    return {
+        "success": True,
+        "message": "Payroll fetched successfully",
+        "currency": periods[0].currency if periods else None,
+        "data": periods,
+        "count": len(periods),
     }
 
 
