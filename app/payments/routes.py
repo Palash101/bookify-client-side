@@ -9,6 +9,7 @@ from typing import Any, Optional, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status, Query
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.exc import ProgrammingError, OperationalError
@@ -21,8 +22,16 @@ from .redirect_handlers import (
     build_payment_cancel_response,
     build_payment_success_response,
 )
-from .return_urls import checkout_origin_metadata, normalize_checkout_platform
-from .tenant_resolve import resolve_tenant_for_stripe_webhook
+from .return_urls import (
+    build_client_return_url,
+    checkout_origin_metadata,
+    checkout_platform_from_metadata,
+    normalize_checkout_platform,
+)
+from .tenant_resolve import (
+    resolve_tenant_for_stripe_webhook,
+    resolve_tenant_from_callback_param,
+)
 from app.core.db.session import get_session_factory
 from app.dependencies import get_current_tenant_id, get_current_active_user, get_db
 from app.core.settings import settings
@@ -406,6 +415,7 @@ async def initiate_package_purchase(
             "session_type": pricing.session_type,
             "session_count": pricing.session_count,
             "checkout_platform": checkout_platform,
+            "customer_phone": current_user.phone or "",
         },
     )
 
@@ -491,6 +501,19 @@ async def payment_callback(
         )
         if tenant_id is None:
             raise HTTPException(status_code=401, detail="Unable to resolve tenant for stripe webhook")
+    elif gateway_type == GatewayType.SKIPCASH.value:
+        # SkipCash sends no X-Tenant-Key: the tenant is in ?tenant_id= of the
+        # ReturnUrl / WebhookUrl we gave it. The webhook signature goes in Authorization.
+        try:
+            json_body = await request.json()
+            if isinstance(json_body, dict):
+                payload.update(json_body)
+        except Exception:
+            pass
+        payload["authorization"] = request.headers.get("Authorization", "")
+        tenant_id = resolve_tenant_from_callback_param(request.query_params.get("tenant_id"))
+        if tenant_id is None:
+            raise HTTPException(status_code=401, detail="Unable to resolve tenant for skipcash callback")
     else:
         try:
             json_body = await request.json()
@@ -506,15 +529,52 @@ async def payment_callback(
     request.state.tenant_id = tenant_id
     db = get_session_factory(tenant_id)()
     try:
-        return await _handle_payment_callback(
+        result = await _handle_payment_callback(
             gateway_type=gateway_type,
             request=request,
             db=db,
             tenant_id=tenant_id,
             payload=payload,
         )
+        if gateway_type == GatewayType.SKIPCASH.value and request.method == "GET":
+            # The shopper's browser came back from SkipCash: send it to the web/app page.
+            return _skipcash_client_redirect(db, tenant_id, result)
+        return result
     finally:
         db.close()
+
+
+def _skipcash_client_redirect(db: Session, tenant_id: str, result: dict[str, Any]) -> RedirectResponse:
+    payment_id = str(result.get("transaction_id") or "")
+    init_txn = None
+    if payment_id:
+        init_txn = (
+            db.query(SalesTransactions)
+            .filter(
+                SalesTransactions.tenant_id == tenant_id,
+                SalesTransactions.gateway_txn_id == payment_id,
+                SalesTransactions.extra_metadata["event"].astext == "created",
+            )
+            .order_by(SalesTransactions.created_at.desc())
+            .first()
+        )
+    meta = (init_txn.extra_metadata or {}) if init_txn else {}
+    status_value = getattr(result.get("status"), "value", result.get("status"))
+    extra: dict[str, str] = {}
+    if result.get("order_id"):
+        extra["order_id"] = str(result["order_id"])
+    if meta.get("checkout_origin"):
+        extra["checkout_origin"] = str(meta["checkout_origin"])
+    if not result.get("success") and status_value not in ("cancelled", "pending"):
+        extra["error"] = "payment_failed"
+    url = build_client_return_url(
+        platform=checkout_platform_from_metadata(meta),
+        session_id=payment_id,
+        success=bool(result.get("success")),
+        tenant_id=tenant_id,
+        extra=extra,
+    )
+    return RedirectResponse(url=url, status_code=302)
 
 
 async def _handle_payment_callback(

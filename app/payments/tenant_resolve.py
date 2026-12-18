@@ -99,3 +99,30 @@ def resolve_tenant_for_stripe_session(session_id: str) -> Optional[str]:
             db.close()
 
     return None
+
+
+def resolve_tenant_from_callback_param(tenant_id: Optional[str]) -> Optional[str]:
+    """
+    Gateways that cannot send X-Tenant-Key (SkipCash) get `?tenant_id=` in their
+    return / webhook URL. Accept it only for an active organization. The payment itself
+    is still re-read from the gateway with that tenant's credentials, so a wrong id
+    cannot mark anything paid.
+    """
+    tenant_id = (tenant_id or "").strip()
+    if not tenant_id:
+        return None
+    db = MasterSessionLocal()
+    try:
+        row = (
+            db.query(Organization.organization_id)
+            .filter(
+                Organization.organization_id == tenant_id,
+                Organization.status == "active",
+            )
+            .first()
+        )
+        return str(row[0]) if row else None
+    except (ProgrammingError, OperationalError):
+        return None
+    finally:
+        db.close()

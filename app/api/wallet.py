@@ -119,6 +119,7 @@ def add_wallet_balance(
             "user_id": str(current_user.id),
             "purpose": "wallet_add",
             "checkout_platform": checkout_platform,
+            "customer_phone": current_user.phone or "",
         },
     )
 

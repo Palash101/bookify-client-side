@@ -19,6 +19,7 @@ from .base import BasePaymentGateway, GatewayType
 from .stripe_gateway import StripePaymentGateway
 from .paypal_gateway import PayPalPaymentGateway
 from .myfatoorah_gateway import MyFatoorahPaymentGateway
+from .skipcash_gateway import SkipCashPaymentGateway
 from app.core.db.session import get_session_factory
 from app.models.tenant_setting import TenantSetting
 
@@ -32,6 +33,7 @@ GATEWAY_REGISTRY: dict[GatewayType, type[BasePaymentGateway]] = {
     GatewayType.STRIPE:     StripePaymentGateway,
     GatewayType.PAYPAL:     PayPalPaymentGateway,
     GatewayType.MYFATOORAH: MyFatoorahPaymentGateway,
+    GatewayType.SKIPCASH:   SkipCashPaymentGateway,
 }
 
 
@@ -207,4 +209,6 @@ def get_gateway(
     logger.info(
         "Loaded gateway '%s' for tenant '%s'", resolved_type.value, tenant_id
     )
-    return gateway_class(settings=gateway_config)
+    # tenant_id lets a gateway put the tenant in its callback URL (SkipCash callbacks
+    # carry no X-Tenant-Key). A copy, so the cached config is not changed.
+    return gateway_class(settings={**gateway_config, "tenant_id": tenant_id})

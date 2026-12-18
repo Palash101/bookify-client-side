@@ -32,6 +32,7 @@ class GatewayType(str, Enum):
     STRIPE      = "stripe"
     PAYPAL      = "paypal"
     MYFATOORAH  = "myfatoorah"
+    SKIPCASH    = "skipcash"
 
 
 @dataclass
